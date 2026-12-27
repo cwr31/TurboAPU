@@ -5,6 +5,8 @@ All notable changes to `TurboAPU` are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [0.7.5] - Unreleased
+### Added
+- Exposed live VCN2 engine and group resets, fence replays and cleared faults through read-only `debug.turboapu_vcn` counters.
 
 ### Fixed
 - Routed stable-clock requests from borrowed X6000 shared clients through the owning X5000 accelerator's handler. This addresses a kernel panic during GPU profiling on the VCN2 bridge. Native X6000 providers keep their original handler.

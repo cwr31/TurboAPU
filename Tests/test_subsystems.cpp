@@ -192,6 +192,32 @@ int main() {
         assert(!tracker.isInCooldown(4500));
     }
 
+    // The VCN2 bridge borrows the X6000 shared client, not its hardware ABI.
+    {
+        constexpr StableClockFn gfx9 = [](void* self, const void* input, void* output) -> int32_t {
+            ++*static_cast<int*>(self);
+            *static_cast<int*>(output) = *static_cast<const int*>(input);
+            return -19;
+        };
+        constexpr StableClockFn gfx10 = [](void*, const void*, void*) -> int32_t { return 10; };
+        constexpr auto bridged = selectStableClockHandler(true, true, false, 400, 400, gfx9, gfx10);
+        static_assert(bridged == gfx9);
+        int calls = 0, value = 7, output = 0;
+        assert(bridged(&calls, &value, &output) == -19);
+        assert(calls == 1 && output == value);
+        // Native X6000 and inactive bridge never use the X5000 route.
+        static_assert(selectStableClockHandler(true, false, true, 0, 0, gfx9, gfx10) == gfx10);
+        static_assert(selectStableClockHandler(false, false, false, 0, 0, gfx9, gfx10) == gfx10);
+        // Detached or ambiguous providers, mismatched layouts, missing targets.
+        static_assert(!selectStableClockHandler(true, false, false, 400, 400, gfx9, gfx10));
+        static_assert(!selectStableClockHandler(true, true, true, 400, 400, gfx9, gfx10));
+        static_assert(!selectStableClockHandler(true, true, false, 0, 0, gfx9, gfx10));
+        static_assert(!selectStableClockHandler(true, true, false, 400, 392, gfx9, gfx10));
+        static_assert(!selectStableClockHandler(true, true, false, 400, 408, gfx9, gfx10));
+        static_assert(!selectStableClockHandler(true, true, false, 400, 400, nullptr, gfx10));
+        static_assert(!selectStableClockHandler(true, false, true, 400, 400, gfx9, nullptr));
+    }
+
     // 3. AudioDcn (DCN 1.0 & DCN 2.1)
     {
         assert(getDcnAudioConfig(DcnVersion::Dcn10).supported);

@@ -32,6 +32,20 @@ If `./macos-samples/` is not populated, `verify-kc` and `verify-dyld` skip missi
   - [ ] HDMI / DP audio output
   - [ ] VideoToolbox / browser hardware decode & encode, Metal / Chromium without `gpuRestart`
 
+### Stable clock routing
+
+Run `make test` for provider selection, incompatible client sizes, missing handlers and
+detach cases. With the 26.7.5 sample, `make verify-kc` also checks the client methods,
+metaclasses, hardware virtual dispatch and saved original without invoking a GPU profiler.
+
+On a separately staged test boot, read `ioreg -l -w0 | grep -E '"turboapu-(sub-media|vcn-ready|vcn-clock-guard)"'`.
+The value `turboapu-vcn-clock-guard = 1` indicates that the X6000 route has a saved original.
+Check `turboapu-vcn-ready` independently. If the route fails, `x6000-clock-route-failed`
+keeps the mixed bridge offline. A successful install alone does not validate runtime calls.
+Avoid profiling requests that force GPU clocks on unpatched systems, including Balanced.
+Validate graphics and media on an isolated test system with a known bootable fallback before
+testing the profiling path.
+
 ## 3. Offline Forensics from a Mounted Test Disk
 When a test volume (e.g. `/Volumes/TestOS`) fails to boot or hangs before login:
 1. Check `/Volumes/TestOS/Library/Logs/DiagnosticReports/` for `.panic`, `.ips`, or `.gpuRestart` files.

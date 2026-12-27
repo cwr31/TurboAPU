@@ -9,6 +9,14 @@ This document records the technical sources used to implement each module in `Tu
 
 ## 2. Per-Module Technical Provenance
 
+The [VCN2 stable-clock route](VCN2_MEDIA_BRIDGE.md#shared-client-stable-clocks) is derived from
+the 2026-12-27 local panic report, the IOService parent hierarchy and the matching 25G450
+`SystemKernelExtensions.kc`. The X6000 `SetStableClockMode` return offset `+0x14a` follows a
+query that resolved to X5000 `requestStablePState` (fault at `+0xd7`). Both shared-client
+metaclasses report 400 bytes. The two client methods match after accounting for relocation
+and five hardware dispatches. `Tests/verify_kc_symbols.py` checks this evidence offline on
+26.7.5. No other build was used to establish those offsets.
+
 | Module | Primary Sources |
 | :--- | :--- |
 | `TurboAPU/Core/PluginEntry.cpp`, `Config.*`, `DriverMatch.*` | `Lilu` `lilu_get_boot_args`, PCI device-id/revision matching, `IOService` matching. |

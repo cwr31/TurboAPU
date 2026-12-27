@@ -8,6 +8,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Fixed
 - Restarted stopped VCN2 companion queues inside `wrapEngineReset()` before `resetHardwareAndReplay()` replays pending command buffers, preventing post-replay `startQueue()` from re-initializing the ring and zeroing `WPTR` (which caused endless `VCN0Dec` reset loops and `WindowServer` watchdog panics). Consumes `gReplayStoppedQueues` once per reset and propagates `startQueue()` / IRQ-enable failures into the reset result (`VcnMediaController`).
+- Fixed GPU profile selection. Use `taperf=0`, `taperf=1` or `taperf=2`. The legacy `-taperf=N` spelling is supported through the device tree. Previous versions read the dashed argument as a boolean and selected Balanced.
 
 ## [0.7.4] - 2026-12-25
 

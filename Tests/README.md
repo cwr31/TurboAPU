@@ -39,4 +39,6 @@ python3 Tests/collect_macos_samples.py --root /
 | `verify_dyld_signatures.py` | Cross-version user-space signature validator | Validates `Specs/user_patches_gfx9.json` (or `--spec <path>`) against `dyld_shared_cache_x86_64h` slices (incl. `X6000MTL`/`26.7.4`) and `AMDRadeonX5000GLDriver` with full-span 4 KB page-boundary checks |
 | `audit_compliance.py` | Repository hygiene & provenance audit | Verifies BSD-3-Clause SPDX headers, absence of binary firmware/system samples or local absolute paths, `LICENSE`, `Firmware/manifest.json`, and `docs/PROVENANCE.md` |
 
+The subsystem tests cover the SMU12 clock floor, numeric and legacy profile selection, and invalid firmware bounds.
+
 > **Note**: Behaviors involving physical hardware register timing, panel illumination, sleep/wake waveforms, and audio DMA still require final validation on real hardware.

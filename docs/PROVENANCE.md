@@ -34,6 +34,17 @@ and five hardware dispatches. `Tests/verify_kc_symbols.py` checks this evidence 
 
 For empirical macOS 13–26 bring-up findings and ABI structure verification notes, see [INTEROP_NOTES.md](INTEROP_NOTES.md).
 
+### SMU12 profile selection
+
+The local macOS 26.7.5 x86_64 kernel's `_PE_parse_boot_argn` dispatches
+dash-prefixed arguments to the boolean path. This matches
+[Apple's XNU argument parser](https://github.com/apple-oss-distributions/xnu/blob/main/pexpert/gen/bootargs.c#L85-L116).
+The local `IODeviceTree:/chosen` boot-args property was checked against
+`kern.bootargs`. The compatibility reader scans that OSData within its
+reported byte length. The driver retains its original SMU12 message IDs and
+profile percentages. The policy diagnostic reports the existing query and
+write results.
+
 ## 3. Verifying Against Local macOS Binaries
 
 Apple system binaries (`SystemKernelExtensions.kc` and `dyld_shared_cache`) are not distributed with this repository. Developers can link or extract read-only samples from their own macOS installation (or a mounted macOS volume) to reproduce every signature and symbol offset documented in [Specs/README.md](../Specs/README.md) and `Specs/user_patches_gfx9.json`:

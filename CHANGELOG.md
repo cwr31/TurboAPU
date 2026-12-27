@@ -6,8 +6,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [0.7.5] - Unreleased
 
+### Changed
+- Embedded the first UMA mapping record in its backing and limited fixed-address pruning to tracked memory.
+- Scoped `-tauma` unmap coalescing to the releasing mapping and VM context. Reduced registry contention and PTE telemetry overhead.
+- Added guarded reuse of idle, same-task texture mappings with native wire accounting. Mapped textures over 4 MiB through 24 MiB share at most three slots and 48 MiB. They cannot evict 4K entries from the existing cache.
+
 ### Fixed
 - Restarted stopped VCN2 companion queues inside `wrapEngineReset()` before `resetHardwareAndReplay()` replays pending command buffers, preventing post-replay `startQueue()` from re-initializing the ring and zeroing `WPTR` (which caused endless `VCN0Dec` reset loops and `WindowServer` watchdog panics). Consumes `gReplayStoppedQueues` once per reset and propagates `startQueue()` / IRQ-enable failures into the reset result (`VcnMediaController`).
+
+### Developer tools
+- Added [optional 4K playback, texture and desktop benchmarks](docs/UMA_BENCHMARK.md), offline report checks and macOS 26.7.5 dyld and GL validation.
 
 ## [0.7.4] - 2026-12-25
 

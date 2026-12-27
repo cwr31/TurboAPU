@@ -98,6 +98,9 @@ TARGET_SYMBOLS = [
     b"__ZN26AMDRadeonX5000_AMDHWMemory15totalFreeMemoryEv",
     b"__ZN29AMDRadeonX5000_AMDHWVMContext36updateContiguousPTEsWithDMAUsingAddrEyyyyy",
     b"__ZN29AMDRadeonX5000_AMDHWVMContext7mapVMPTEP12AMD_VMPT_CTL15eAMD_VMPT_LEVELjyyy",
+    b"__ZN32AMDRadeonX5000_AMDAccelMemoryMap22commitIntoGPUPageTableEv",
+    b"__ZN32AMDRadeonX5000_AMDAccelMemoryMap23releaseFromGPUPageTableEv",
+    b"__ZN29AMDRadeonX5000_AMDHWVMContext7unmapVAEyy",
     # IOAcceleratorFamily2 Unified Memory symbols (macOS 13-26)
     b"__ZN16IOAccelResource211allocMemoryEP14IOAccelShared2",
     b"__ZN16IOAccelResource221allocDataBufferMemoryEP14IOAccelShared2bj",

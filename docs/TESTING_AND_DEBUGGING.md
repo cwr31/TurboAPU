@@ -24,6 +24,7 @@ If `./macos-samples/` is not populated, `verify-kc` and `verify-dyld` skip missi
   ```
   Key diagnostics:
   - `turboapu-vram-fallback`: `routed`, `contig`, `nonContig`, `fullUma`, `fine`, `fail`
+  - Run `sysctl debug.turboapu_vcn` after VCN2 starts. Compare `engine_resets`, `group_resets`, `fence_replays` and `faults_cleared` before and after playback or wake. These counters are live. The matching IORegistry properties are startup snapshots.
   - `turboapu-disp-timing` (with `-tadbg`): bounded display bring-up waterfall (`t=` / `dur=` in ms) for `powerUp`, `detectAll`, `detectLink`, `dpPwrCtrl`, `trainAttempt`, and `connEn`
 - **Functional Matrix**:
   - [ ] Boot & detection (`turboapu-family`, `turboapu-dcn`, `turboapu-vcn`)

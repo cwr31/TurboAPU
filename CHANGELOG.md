@@ -5,6 +5,8 @@ All notable changes to `TurboAPU` are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [0.7.5] - Unreleased
+### Added
+- Exposed live VCN2 engine and group resets, fence replays and cleared faults through read-only `debug.turboapu_vcn` counters.
 
 ### Fixed
 - Restarted stopped VCN2 companion queues inside `wrapEngineReset()` before `resetHardwareAndReplay()` replays pending command buffers, preventing post-replay `startQueue()` from re-initializing the ring and zeroing `WPTR` (which caused endless `VCN0Dec` reset loops and `WindowServer` watchdog panics). Consumes `gReplayStoppedQueues` once per reset and propagates `startQueue()` / IRQ-enable failures into the reset result (`VcnMediaController`).

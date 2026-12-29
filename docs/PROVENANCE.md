@@ -9,6 +9,14 @@ This document records the technical sources used to implement each module in `Tu
 
 ## 2. Per-Module Technical Provenance
 
+The [VCN2 stable-clock route](VCN2_MEDIA_BRIDGE.md#shared-client-stable-clocks) is derived from
+the 2026-12-27 local panic report, the IOService parent hierarchy and the matching 25G450
+`SystemKernelExtensions.kc`. The X6000 `SetStableClockMode` return offset `+0x14a` follows a
+query that resolved to X5000 `requestStablePState` (fault at `+0xd7`). Both shared-client
+metaclasses report 400 bytes. The two client methods match after accounting for relocation
+and five hardware dispatches. `Tests/verify_kc_symbols.py` checks this evidence offline on
+26.7.5. No other build was used to establish those offsets.
+
 | Module | Primary Sources |
 | :--- | :--- |
 | `TurboAPU/Core/PluginEntry.cpp`, `Config.*`, `DriverMatch.*` | `Lilu` `lilu_get_boot_args`, PCI device-id/revision matching, `IOService` matching. |
@@ -20,7 +28,7 @@ This document records the technical sources used to implement each module in `Tu
 | `TurboAPU/Backends/VegaGfx9/Backlight.*`, `BacklightPanelData.hpp` | Disassembly of `AppleBacklight.kext` (`AppleIntelPanel::setDisplay`, `Info.plist` panel `maxPwm` profiles), `AppleMCCSControl.kext`, and `AMDRadeonX6000Framebuffer.kext` (`_dc_link_set_backlight_level*`, `_link_create`), plus computed 17-point gamma PWM curves. |
 | `TurboAPU/Backends/VegaGfx9/AudioDcn.*` | Disassembly of `AppleGFXHDA.kext` (`AppleGFXHDANode::setPowerState`, probe/widget factories) and `AMDRadeonX6000Framebuffer.kext` DCN audio endpoint/codec configuration (`0x00AB..0x00AD` DCCG DTO, `0x0386` Azalia indirect index/data, `0x207C..0x20E6` AFMT, `0x212B..0x2135` DP_SEC). |
 | `TurboAPU/Backends/VegaGfx9/FirmwareStore.*`, `TurboAPU/Firmware/*` | Official `linux-firmware` (`raven_*`, `picasso_*`, `renoir_*`, `green_sardine_*`) fetched via `fetch_firmware.py`, plus a standalone RFC 1951 DEFLATE decompressor (`BitReader`, `HuffTable`, uncompressed/fixed/dynamic Huffman blocks) implemented in `FirmwareStore.cpp` to unpack embedded compressed blobs at runtime. |
-| `TurboAPU/Subsystems/Media/VcnMediaController.*` | Disassembly of `com.apple.kext.AMDRadeonX5000` (`AMDGFX9VMM::programAndInvalidateVM`, `AMDGFX9VMM::getVMFaultInfo`, `AMDGFX9SDMAChannel::initializeVMInvalidateFrame`, `IAMDSMLInterface::createSMLInterface` `0x43de4aa` testing `0xFFF8FFFF`, `AMDGFX9GraphicsAccelerator`, `AMDGFX9Hardware::allocateAMDHWVMM` `m_pVMM` `+0x388`, `AMDHardware::resetHardware` `m_pEngines` `+0x3B8` / `VCN0` `+0x3F8`, `AMDAccelChannel::resetHardwareAndReplay` `m_pHW` `+0x5C8` / `m_pHWChannel` `+0xE8`) and `com.apple.kext.AMDRadeonX6000` (`IAMDSMLInterface::createSMLInterface` `0xbedb2ca` testing `0xFFC0FFFF`, `AMDAccelChannel::resetHardwareAndReplay` `m_pHW` `+0x5C8` / `m_pHWChannel` `+0xE8`, `AMDVCN2HWEngine`, `AMDVCN2DecChannel`, `AMDVCN2EncChannel`, `AMDHWChannel` vtable slot alignment) across macOS `13.6.7`, `14.3`, `14.8.9`, `15.6`, `15.8.1`, and `26.7.1`. |
+| `TurboAPU/Subsystems/Media/VcnMediaController.*` | Disassembly of `com.apple.kext.AMDRadeonX5000` (`AMDGFX9VMM::programAndInvalidateVM`, `AMDGFX9VMM::getVMFaultInfo`, `AMDGFX9SDMAChannel::initializeVMInvalidateFrame`, `IAMDSMLInterface::createSMLInterface` `0x43de4aa` testing `0xFFF8FFFF`, `AMDGFX9GraphicsAccelerator`, `AMDGFX9Hardware::allocateAMDHWVMM` `m_pVMM` `+0x388`, `AMDHardware::resetHardware` `m_pEngines` `+0x3B8` / `VCN0` `+0x3F8`, `AMDAccelChannel::resetHardwareAndReplay` `m_pHW` `+0x5C8` / `m_pHWChannel` `+0xE8`) and `com.apple.kext.AMDRadeonX6000` (`IAMDSMLInterface::createSMLInterface` `0xbedb2ca` testing `0xFFC0FFFF`, `AMDAccelChannel::resetHardwareAndReplay` `m_pHW` `+0x5C8` / `m_pHWChannel` `+0xE8`, `AMDVCN2HWEngine`, `AMDVCN2DecChannel`, `AMDVCN2EncChannel`, `AMDHWChannel` vtable slot alignment) across macOS `13.6.7`, `14.3`, `14.8.9`, `15.6`, `15.8.1`, and `26.7.1`. The read-only VCN sysctls reference the existing driver recovery counters. No extra hook or submit-path call is needed. |
 | `TurboAPU/Subsystems/Memory/X5000Memory.*`, `X5000MemoryPolicy.hpp`, `GLResourceBudgetPatch.hpp` | Disassembly of `com.apple.iokit.IOAcceleratorFamily2`, `com.apple.kext.AMDRadeonX5000`, `AMDRadeonX5000GLDriver`, and the Metal driver in `dyld_shared_cache_x86_64h` across macOS 13–26: allocation/factory/mapping/purgeable/pool entry points, residency and page-table structures, ivar offsets, vtable slots, and Metal/OpenGL budget sites. |
 | `TurboAPU/Subsystems/UserSpace/UserPatchEngine.*`, `DisplayPatches.*`, `Specs/user_patches_gfx9.json` | Disassembly of `dyld_shared_cache_x86_64h` (`AMDRadeonX5000MTLDriver`, `AMDRadeonVADriver`, `AMDRadeonVADriver2`, `AppleGVA`, `VideoToolbox`) and `AMDRadeonX5000GLDriver` (single-source JSON spec verified by `Tests/verify_dyld_signatures.py` and compiled via `Tests/gen_patches.py`), plus `apfs.kext` `_apfs_vnop_verify` and kernel `_cs_validate_page` / `_cs_validate_range`. |
 
@@ -50,6 +58,17 @@ The optional CPU benchmark extracts both implementations from this repository
 and compares them with mock objects and an uncontended lock.
 
 For empirical macOS 13–26 bring-up findings and ABI structure verification notes, see [INTEROP_NOTES.md](INTEROP_NOTES.md).
+
+### SMU12 profile selection
+
+The local macOS 26.7.5 x86_64 kernel's `_PE_parse_boot_argn` dispatches
+dash-prefixed arguments to the boolean path. This matches
+[Apple's XNU argument parser](https://github.com/apple-oss-distributions/xnu/blob/main/pexpert/gen/bootargs.c#L85-L116).
+The local `IODeviceTree:/chosen` boot-args property was checked against
+`kern.bootargs`. The compatibility reader scans that OSData within its
+reported byte length. The driver retains its original SMU12 message IDs and
+profile percentages. The policy diagnostic reports the existing query and
+write results.
 
 ## 3. Verifying Against Local macOS Binaries
 

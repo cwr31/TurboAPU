@@ -86,6 +86,8 @@ namespace
     constexpr char decrementWireSymbol[] = "__ZN16IOAccelSysMemory20decrement_wire_countEv";
     constexpr char pteUpdateSymbol[] =
         "__ZN29AMDRadeonX5000_AMDHWVMContext36updateContiguousPTEsWithDMAUsingAddrEyyyyy";
+    constexpr char endDMAUpdatesSymbol[] =
+        "__ZN29AMDRadeonX5000_AMDHWVMContext13endDMAUpdatesEb";
     constexpr char mapVMPTSymbol[] = "__ZN29AMDRadeonX5000_AMDHWVMContext7mapVMPTEP12AMD_VMPT_CTL15eAMD_VMPT_LEVELjyyy";
     constexpr char mapVASymbol[] =
         "__ZN29AMDRadeonX5000_AMDHWVMContext5mapVAEyP13IOAccelMemoryyyN24AMDRadeonX5000_IAMDHWVMM10VmMapFlagsE";
@@ -2352,6 +2354,7 @@ namespace
     mach_vm_address_t originalMapVMPT{0};
     mach_vm_address_t originalMapVA{0};
     mach_vm_address_t originalUnmapVA{0};
+    mach_vm_address_t originalEndDMAUpdate{0};
     bool              unmapCoalesceRequested{false};
     mach_vm_address_t originalPoolReserve{0};
     mach_vm_address_t originalPoolSubmit{0};
@@ -2554,6 +2557,16 @@ namespace
     {
         if (ownsPTEBatch() && pteBatch.count != 0 && pteBatch.pool == pool) { flushPTEBatch(); }
         FunctionCast(submitPoolHook, originalPoolSubmit)(pool, stamp);
+    }
+
+    // AMDHWVMContext::endDMAUpdates: commit any coalesced run before the native unmap path submits
+    // its command buffer. The wrapper's post-return flush is too late for the final buffer.
+    void endDMAUpdatesHook(void* const context, const bool submit)
+    {
+        if (ownsPTEBatch() && pteBatch.unmap && pteBatch.context == context && pteBatch.count != 0) {
+            flushPTEBatch();
+        }
+        FunctionCast(endDMAUpdatesHook, originalEndDMAUpdate)(context, submit);
     }
 
     SYSCTL_NODE(_debug, OID_AUTO, turboapu_uma, CTLFLAG_RD | CTLFLAG_LOCKED, nullptr, "X5000 unified memory");
@@ -3594,11 +3607,16 @@ namespace
             SYSLOG("TurboAPU", "UnifiedMemory: Page-table write coalescing unavailable");
         }
         if (pteReady && mappingRoutesVerified && unmapCoalesceRequested) {
-            const auto                  unmap     = image.resolve(unmapVASymbol);
-            const auto                  unmapHead = image.head(unmapVASymbol);
-            KernelPatcher::RouteRequest unmapRoute{unmapVASymbol, unmapVA, originalUnmapVA};
-            unmapPTEReady =
-                unmap != 0 && image.install(&unmapRoute, 1) && originalUnmapVA != 0 && Image::patched(unmapHead);
+            const auto unmapHead  = image.head(unmapVASymbol);
+            const auto endDMAHead = image.head(endDMAUpdatesSymbol);
+            // Verify the submission boundary before installing either hook.
+            if (image.findCall(unmapHead.address, 0x180, endDMAHead.address) != 0) {
+                KernelPatcher::RouteRequest endRoute{endDMAUpdatesSymbol, endDMAUpdatesHook, originalEndDMAUpdate};
+                KernelPatcher::RouteRequest unmapRoute{unmapVASymbol, unmapVA, originalUnmapVA};
+                unmapPTEReady = image.install(&endRoute, 1) && originalEndDMAUpdate != 0
+                                && Image::patched(endDMAHead) && image.install(&unmapRoute, 1)
+                                && originalUnmapVA != 0 && Image::patched(unmapHead);
+            }
             SYSLOG("TurboAPU", "UnifiedMemory: Page-table release coalescing %s", unmapPTEReady ? "on" : "unavailable");
         }
         if (!releasePTERouted && pooledHandBack) {

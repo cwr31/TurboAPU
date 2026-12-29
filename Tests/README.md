@@ -54,7 +54,7 @@ collect a clean sample of the same build before comparing hit counts.
 | `bench_uma_lookup.py` | Optional host microbenchmark | Timed unmap lookup with matched synthetic mappings in the tagged and checkout implementations |
 | `gen_patches.py` | Patch table generator & drift check | Compiles `Specs/user_patches_gfx9.json` into `UserPatchesGfx9.generated.hpp` (`--check` used in CI) |
 | `collect_macos_samples.py` | Local macOS sample collector | Links/copies read-only KC, `dyld_shared_cache`, and GLDriver samples into `./macos-samples/` |
-| `verify_kc_symbols.py` | Cross-version KernelCollection validator | Checks target kexts (incl. X6000/X6000HWServices/X6000HWLibs), C++ symbols, instruction patterns, and route prologue safety across macOS 13.6.7 / 14.3 / 14.8.9 / 15.8.1 / 26.7.1 / 26.7.4 |
+| `verify_kc_symbols.py` | Cross-version KernelCollection validator | Checks target kexts (incl. X6000/X6000HWServices/X6000HWLibs), C++ symbols, instruction patterns, and route prologue safety. On macOS 26.7.5, also checks that X5000 unmapVA calls unmapVMPT before endDMAUpdates |
 | `verify_dyld_signatures.py` | Cross-version user-space signature validator | Validates `Specs/user_patches_gfx9.json` (or `--spec <path>`) against `dyld_shared_cache_x86_64h` slices (incl. `X6000MTL`/`26.7.4`) and `AMDRadeonX5000GLDriver` with full-span 4 KB page-boundary checks |
 | `audit_compliance.py` | Repository hygiene & provenance audit | Verifies BSD-3-Clause SPDX headers, absence of binary firmware/system samples or local absolute paths, `LICENSE`, `Firmware/manifest.json`, and `docs/PROVENANCE.md` |
 

@@ -60,6 +60,9 @@ mapping for `unmapVA`. Only its backing, task, page table and covered range can
 qualify for coalescing. This avoids scanning all tasks under the registry lock
 and prevents equal virtual addresses in different address spaces from matching.
 Untracked releases and competing threads use the native writer.
+The owner flushes its final pending page-table clears before
+`endDMAUpdates` submits the native update. If the driver cannot verify the
+call from `unmapVA` or install both hooks, unmaps use the native writer.
 
 Each backing contains one reusable mapping record. Its first mapping can be
 tracked during the registry lookup without a separate kernel allocation.

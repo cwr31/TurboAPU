@@ -640,6 +640,23 @@ def _disassemble_chunk(code: bytes, base: int) -> list[tuple[int, str]]:
     return insns
 
 
+def verify_unmap_submission(data: bytes, bounds: dict[str, tuple[int, int]]) -> list[str]:
+    """Confirm that unmapVA reaches endDMAUpdates after unmapVMPT on 25G450."""
+    context = "__ZN29AMDRadeonX5000_AMDHWVMContext"
+    unmap, size = bounds.get(context + "7unmapVAEyy", (0, 0))
+    clear = bounds.get(context + "9unmapVMPTEP12AMD_VMPT_CTL15eAMD_VMPT_LEVELjyyy", (-1, 0))[0]
+    submit = bounds.get(context + "13endDMAUpdatesEb", (-1, 0))[0]
+    if not size or clear < 0 or submit < 0:
+        return ["UMA unmap submission symbols missing in X5000"]
+    calls = []
+    for offset, insn in _disassemble_chunk(data[unmap:unmap + size], unmap):
+        if insn.startswith("call") and data[offset] == 0xE8 and offset + 5 <= unmap + size:
+            calls.append(offset + 5 + struct.unpack_from("<i", data, offset + 1)[0])
+    if clear not in calls or submit not in calls or calls.index(clear) >= calls.index(submit):
+        return ["UMA unmapVA must call unmapVMPT before endDMAUpdates"]
+    return []
+
+
 def verify_routes(data: bytes, routes: list[tuple[str, str, str, bool]]) -> tuple[list[str], int]:
     """Verifies that routed symbols fit their trampoline jump and do not relocate RIP-relative ops."""
     bounds: dict[str, tuple[int, int]] = {}
@@ -647,6 +664,10 @@ def verify_routes(data: bytes, routes: list[tuple[str, str, str, bool]]) -> tupl
         bounds.update(get_kext_symbol_bounds(data, bundle_id))
 
     failures: list[str] = []
+    # X5000Memory installs this route directly through Image::install.
+    end_dma = "__ZN29AMDRadeonX5000_AMDHWVMContext13endDMAUpdatesEb"
+    if end_dma in bounds:
+        routes = routes + [("X5000Memory.cpp", end_dma, "originalEndDMAUpdate", True)]
     checked = 0
     rip_candidates: list[tuple[str, str, str, int, int]] = []
     for source_file, sym, org_var, long_route in routes:
@@ -779,6 +800,8 @@ def main() -> int:
         pattern_failures, pattern_checks, pattern_skipped = verify_patterns(blob, patterns, os_name)
         route_failures, route_checks = verify_routes(blob, routes)
         pattern_failures = list(pattern_failures) + route_failures
+        if os_name == "macOS 26.7.5":
+            pattern_failures.extend(verify_unmap_submission(blob, get_kext_symbol_bounds(blob, X5000)))
         gfxoff_offset = read_gfxoff_offset(blob, "com.apple.kext.AMDRadeonX5000")
         expected_gfxoff = GFXOFF_OFFSET_BY_OS.get(os_name)
         gfxoff_ok = gfxoff_offset is not None and gfxoff_offset == expected_gfxoff

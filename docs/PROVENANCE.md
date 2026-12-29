@@ -36,6 +36,13 @@ same bit. `IOAccelSysMemory::increment_wire_count` and `decrement_wire_count`
 operate on `memory+0x14`. The optional mapped-cache check uses these instruction
 sequences and the call from `IOAccelMemory::release`. It adds no kernel routes.
 
+In the same 25G450 X5000 kernel collection, `AMDHWVMContext::unmapVA`
+calls `unmapVMPT` at +0x60 and `endDMAUpdates(bool)` at +0xB2. The latter
+ends the native update before `unmapVA` returns. The bridge resolves the
+symbols and checks the call target at load time. The offsets describe the
+sample only. `Tests/verify_kc_symbols.py` checks call order and the route
+prologue.
+
 The three-slot and 48 MiB limits are project policy. Local Metal tests on
 a Renoir APU showed repeated evictions when cycling 1080p, 1440p and 1800p
 targets with two slots. The tests model the measured padded sizes.

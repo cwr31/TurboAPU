@@ -8,10 +8,20 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 ### Added
 - Exposed live VCN2 engine and group resets, fence replays and cleared faults through read-only `debug.turboapu_vcn` counters.
 
+### Changed
+- Embedded the first UMA mapping record in its backing and limited fixed-address pruning to tracked memory.
+- Scoped `-tauma` unmap coalescing to the releasing mapping and VM context. Reduced registry contention and PTE telemetry overhead.
+- Added guarded reuse of idle, same-task texture mappings with native wire accounting. Mapped textures over 4 MiB through 24 MiB share at most three slots and 48 MiB. They cannot evict 4K entries from the existing cache.
+
 ### Fixed
+- Check the texture backing type before reading its alignment and reuse a single mapping count during cache admission.
+- Flush pending UMA page-table clears before the native DMA update ends. Use native unmaps when the submission boundary cannot be verified.
 - Routed stable-clock requests from borrowed X6000 shared clients through the owning X5000 accelerator's handler. This addresses a kernel panic during GPU profiling on the VCN2 bridge. Native X6000 providers keep their original handler.
 - Restarted stopped VCN2 companion queues inside `wrapEngineReset()` before `resetHardwareAndReplay()` replays pending command buffers, preventing post-replay `startQueue()` from re-initializing the ring and zeroing `WPTR` (which caused endless `VCN0Dec` reset loops and `WindowServer` watchdog panics). Consumes `gReplayStoppedQueues` once per reset and propagates `startQueue()` / IRQ-enable failures into the reset result (`VcnMediaController`).
 - Fixed GPU profile selection. Use `taperf=0`, `taperf=1` or `taperf=2`. The legacy `-taperf=N` spelling is supported through the device tree. Previous versions read the dashed argument as a boolean and selected Balanced.
+
+### Developer tools
+- Added [optional 4K playback, texture and desktop benchmarks](docs/UMA_BENCHMARK.md), offline report checks and macOS 26.7.5 dyld and GL validation.
 
 ## [0.7.4] - 2026-12-25
 

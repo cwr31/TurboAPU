@@ -32,6 +32,31 @@ and five hardware dispatches. `Tests/verify_kc_symbols.py` checks this evidence 
 | `TurboAPU/Subsystems/Memory/X5000Memory.*`, `X5000MemoryPolicy.hpp`, `GLResourceBudgetPatch.hpp` | Disassembly of `com.apple.iokit.IOAcceleratorFamily2`, `com.apple.kext.AMDRadeonX5000`, `AMDRadeonX5000GLDriver`, and the Metal driver in `dyld_shared_cache_x86_64h` across macOS 13–26: allocation/factory/mapping/purgeable/pool entry points, residency and page-table structures, ivar offsets, vtable slots, and Metal/OpenGL budget sites. |
 | `TurboAPU/Subsystems/UserSpace/UserPatchEngine.*`, `DisplayPatches.*`, `Specs/user_patches_gfx9.json` | Disassembly of `dyld_shared_cache_x86_64h` (`AMDRadeonX5000MTLDriver`, `AMDRadeonVADriver`, `AMDRadeonVADriver2`, `AppleGVA`, `VideoToolbox`) and `AMDRadeonX5000GLDriver` (single-source JSON spec verified by `Tests/verify_dyld_signatures.py` and compiled via `Tests/gen_patches.py`), plus `apfs.kext` `_apfs_vnop_verify` and kernel `_cs_validate_page` / `_cs_validate_range`. |
 
+### X5000 texture reuse and unmap checks
+
+Local disassembly of the macOS 26.7.5 (`25G450`) kernel collection confirmed
+that `AMDAccelMemoryMap::releaseFromGPUPageTable` calls the task's VM context
+at `task+0x260` with the VA at `mapping+0x98`. The corresponding commit uses
+the same context. In `IOAcceleratorFamily2`, `IOAccelMemory::check_orphan_state`
+counts bit 3 of `mapping+0x10` in the array at `memory+0x50` (count at `+0x5A`)
+and compares that count with the retain count. `pruneOrphanedMappings` tests the
+same bit. `IOAccelSysMemory::increment_wire_count` and `decrement_wire_count`
+operate on `memory+0x14`. The optional mapped-cache check uses these instruction
+sequences and the call from `IOAccelMemory::release`. It adds no kernel routes.
+
+In the same 25G450 X5000 kernel collection, `AMDHWVMContext::unmapVA`
+calls `unmapVMPT` at +0x60 and `endDMAUpdates(bool)` at +0xB2. The latter
+ends the native update before `unmapVA` returns. The bridge resolves the
+symbols and checks the call target at load time. The offsets describe the
+sample only. `Tests/verify_kc_symbols.py` checks call order and the route
+prologue.
+
+The three-slot and 48 MiB limits are project policy. Local Metal tests on
+a Renoir APU showed repeated evictions when cycling 1080p, 1440p and 1800p
+targets with two slots. The tests model the measured padded sizes.
+The optional CPU benchmark extracts both implementations from this repository
+and compares them with mock objects and an uncontended lock.
+
 For empirical macOS 13–26 bring-up findings and ABI structure verification notes, see [INTEROP_NOTES.md](INTEROP_NOTES.md).
 
 ### SMU12 profile selection
@@ -51,6 +76,12 @@ Apple system binaries (`SystemKernelExtensions.kc` and `dyld_shared_cache`) are 
 
 - **KernelCollection Matrix (`Tests/verify_kc_symbols.py`)**: Verified across `macOS 13.6.7`, `14.3`, `14.8.9`, `15.8.1`, and `26.7.1` (`SystemKernelExtensions.kc`) for bundle presence (`AMDRadeonX5000`, `AMDRadeonX5000HWLibs`, `AMDRadeonX6000Framebuffer`, `AMDRadeonX6000`, `IOAcceleratorFamily2`, `AppleGraphicsDevicePolicy`, `AppleGFXHDA`), symbol resolution, instruction patterns, and route prologue/length safety.
 - **User-Space Matrix (`Tests/verify_dyld_signatures.py`)**: Verified directly from `Specs/user_patches_gfx9.json` across `macOS 13.6.2`, `14.6.0`, `15.8.3`, and `26.7.1` (`dyld_shared_cache_x86_64h`) and `13.6.7`–`26.7.1` (`AMDRadeonX5000GLDriver`).
+
+- **Optional local benchmarks** ([guide](UMA_BENCHMARK.md)). The probes generate synthetic
+  content with the public VideoToolbox, Core Video, Metal, AppKit, AVKit and WebKit APIs.
+  The optional window observer uses ScreenCaptureKit. The data includes driver counter deltas
+  and display-link deadlines. The macOS 26.7.5 tests use locally collected dyld slices
+  and an X5000 GL driver. No sample or firmware files are included.
 
 ```bash
 python3 Tests/collect_macos_samples.py --root /

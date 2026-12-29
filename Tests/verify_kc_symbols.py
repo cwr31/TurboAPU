@@ -33,6 +33,7 @@ KC_SAMPLES = {
     "macOS 15.8.1": "15.8.1-kc/SystemKernelExtensions.kc",
     "macOS 26.7.1": "26.7.1-kc/SystemKernelExtensions.kc",
     "macOS 26.7.4": "26.7.4-kc/SystemKernelExtensions.kc",
+    "macOS 26.7.5": "26.7.5-kc/SystemKernelExtensions.kc",
 }
 
 TARGET_BUNDLES = [
@@ -223,6 +224,7 @@ GFXOFF_OFFSET_BY_OS = {
     "macOS 15.8.1": 0x206B8,
     "macOS 26.7.1": 0x206B8,
     "macOS 26.7.4": 0x206B8,
+    "macOS 26.7.5": 0x206B8,
 }
 
 

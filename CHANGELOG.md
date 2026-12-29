@@ -12,6 +12,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Added guarded reuse of idle, same-task texture mappings with native wire accounting. Mapped textures over 4 MiB through 24 MiB share at most three slots and 48 MiB. They cannot evict 4K entries from the existing cache.
 
 ### Fixed
+- Check the texture backing type before reading its alignment and reuse a single mapping count during cache admission.
 - Flush pending UMA page-table clears before the native DMA update ends. Use native unmaps when the submission boundary cannot be verified.
 - Restarted stopped VCN2 companion queues inside `wrapEngineReset()` before `resetHardwareAndReplay()` replays pending command buffers, preventing post-replay `startQueue()` from re-initializing the ring and zeroing `WPTR` (which caused endless `VCN0Dec` reset loops and `WindowServer` watchdog panics). Consumes `gReplayStoppedQueues` once per reset and propagates `startQueue()` / IRQ-enable failures into the reset result (`VcnMediaController`).
 

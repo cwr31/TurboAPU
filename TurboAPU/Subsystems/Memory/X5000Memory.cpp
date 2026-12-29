@@ -1014,16 +1014,12 @@ namespace
         if (reason < arrsize(hotCacheSkipReasons)) { increment(hotCacheSkipReasons[reason]); }
     }
 
-    // Under the registry lock. check_orphan_state counts
-    // exactly one reference per orphaned map. Require the native array and
-    // our committed mapping to agree before allowing that extra reference.
+    // Under the registry lock, after checking the mapped-cache ABI, task,
+    // page table and native mapping count. Require the native orphan and
+    // our committed mapping to agree before allowing the extra reference.
     bool ownsIdleMapping(OSObject* const memory, const TaskMapping* const entry)
     {
-        if (!mappedCacheVerified || entry == nullptr || entry->next != nullptr
-            || getMember<SInt16>(memory, memoryMappingCount) != 1)
-        {
-            return false;
-        }
+        if (entry->next != nullptr) { return false; }
         auto* const maps = getMember<void**>(memory, memoryMappings);
         return maps != nullptr && maps[0] == entry->object
                && getMember<void*>(entry->object, mappingMemory) == memory
@@ -1061,14 +1057,15 @@ namespace
         }
         else {
             const auto* const entry = backing->mappings.head;
+            const auto mappings = getMember<SInt16>(memory, memoryMappingCount);
             const auto wires = mappedCacheVerified ? getMember<UInt32>(memory, memoryWireCount) : 0U;
-            const bool sameVM = mappedCacheVerified && retains == 2 && entry != nullptr && entry->task == task
+            const bool sameVM = retains == 2 && entry != nullptr && entry->task == task
                                 && entry->range.committed()
                                 && (getMember<UInt8>(task, taskFlags) & perTaskPageTable) != 0
                                 && entry->range.context == getMember<void*>(task, taskPageTable);
+            const bool uniqueOrphan = sameVM && mappings == 1 && ownsIdleMapping(memory, entry);
             const X5000Memory::HotTextureState state{
-                static_cast<UInt32>(retains), getMember<SInt16>(memory, memoryMappingCount), wires,
-                entry != nullptr, sameVM && ownsIdleMapping(memory, entry), sameVM};
+                static_cast<UInt32>(retains), mappings, wires, entry != nullptr, uniqueOrphan, sameVM};
             if (entry != nullptr && entry->task != task) { reason = HotCacheSkipOtherTask; }
             else if (!X5000Memory::reusableTexture(state)) { reason = HotCacheSkipRetain; }
         }
@@ -1118,6 +1115,12 @@ namespace
         if (!hotCacheEnabled || hotCacheLock == nullptr || !ready()) { return false; }
         if (!isManaged(memory)) {
             recordHotCacheSkip(HotCacheSkipUnmanaged);
+            return false;
+        }
+        // Even requests without explicit alignment read the AMDAccelSysMemory
+        // alignment field when inserting and revalidating a cache entry.
+        if (memory->metaCast(sysMemoryClass) == nullptr) {
+            recordHotCacheSkip(HotCacheSkipBacking);
             return false;
         }
         const auto size   = getMember<UInt64>(memory, memorySize);

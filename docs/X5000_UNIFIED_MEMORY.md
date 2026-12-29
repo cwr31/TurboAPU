@@ -55,6 +55,10 @@ unmapped path can reclaim these slots first. Selection and detachment use the
 same lock, with native release outside the lock. The overall 256 MiB limit and
 native-small placement priority are unchanged.
 
+Cache insertion verifies the `AMDAccelSysMemory` type before reading the
+alignment field, including requests with no explicit alignment. The idle
+mapping check reuses the native mapping count read under the registry lock.
+
 On release, the synchronous `releaseFromGPUPageTable` call identifies the
 mapping for `unmapVA`. Only its backing, task, page table and covered range can
 qualify for coalescing. This avoids scanning all tasks under the registry lock

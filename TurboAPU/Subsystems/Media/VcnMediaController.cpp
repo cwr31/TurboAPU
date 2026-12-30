@@ -1039,8 +1039,10 @@ void VcnMediaController::processHWLibs(KernelPatcher& patcher, size_t id, mach_v
     // by firmware after their IB has been unmapped. VCN firmware can also replay
     // the current session's descriptors after a decode queue reset. Install the
     // init and pre-reset ring clears for all supported VCN 2.2 APUs.
+    const auto kver = getKernelVersion();
+    const bool supportedKernel = kver == KernelVersion::Sequoia || kver == KernelVersion::Tahoe;
     const bool clearRing = shouldClearDecodeRingOnInit(profile, Config::current(), hasExternalAmdGpu,
-                                                      getKernelVersion() == KernelVersion::Tahoe);
+                                                      supportedKernel);
     if (clearRing && !verifyDecodeRingLayout(patcher, id, slide, size)) {
         SYSLOG("TurboAPU", "VCN: unrecognized decoder ring layout; skipping ring clears");
     } else if (clearRing) {
@@ -1169,8 +1171,9 @@ void VcnMediaController::processX6000(KernelPatcher& patcher, size_t id, mach_vm
         return;
     }
     gVcn2EngineMC = reinterpret_cast<const OSMetaClass*>(mcSym);
-    if (shouldClearDecodeRingOnInit(profile, Config::current(), hasExternalAmdGpu,
-                                    getKernelVersion() == KernelVersion::Tahoe)) {
+    const auto kver = getKernelVersion();
+    const bool supportedKernel = kver == KernelVersion::Sequoia || kver == KernelVersion::Tahoe;
+    if (shouldClearDecodeRingOnInit(profile, Config::current(), hasExternalAmdGpu, supportedKernel)) {
         const bool verified = verifyDecodeChannelLayout(patcher, id, slide, size);
         __atomic_store_n(&gDecodeChannelLayoutVerified, verified, __ATOMIC_RELEASE);
         if (!verified) {

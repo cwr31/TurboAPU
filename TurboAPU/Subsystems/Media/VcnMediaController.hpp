@@ -127,8 +127,8 @@ static_assert(vcnDecodeFence.fits(vcnDecodeFence.frameBytes) && vcnEncodeFence.f
 // enum alone: the 25G450 test unit (0x1636, revision 0xD1) is classified as
 // Lucienne.
 inline bool shouldClearDecodeRingOnInit(const HardwareProfile& profile, const Config& cfg,
-                                        bool hasExternalAmdGpu, bool isTahoe) {
-    return isTahoe && profile.architecture == ApuArchitecture::VegaGfx9 &&
+                                        bool hasExternalAmdGpu, bool isSupportedKernel) {
+    return isSupportedKernel && profile.architecture == ApuArchitecture::VegaGfx9 &&
            profile.vcn == VcnVersion::Vcn22 &&
            selectCodecMask(profile, cfg, hasExternalAmdGpu) != CodecNone;
 }

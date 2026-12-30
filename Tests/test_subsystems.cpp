@@ -257,7 +257,7 @@ int main() {
         assert(!canClearVcnRing(0xffffffee3a3c0000ULL, 0x1000U, 0x1000U, 0x1000000U));
         // The 25G450 unit reports 0x1636/0xD1, which the profile classifies as
         // Lucienne. The ring clear must cover all VCN 2.2 Renoir-family APUs,
-        // not only the Renoir enum, and stay gated to Tahoe with codecs on.
+        // not only the Renoir enum, and stay gated to supported kernels (Sequoia/Tahoe) with codecs on.
         const auto renoir = lookupApuProfile(0x1636, 0x00);
         const auto lucienne = lookupApuProfile(0x1636, 0xD1);
         const auto cezanne = lookupApuProfile(0x1638, 0x00);

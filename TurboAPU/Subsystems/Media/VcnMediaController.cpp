@@ -65,6 +65,7 @@ using VcnBoolFn = bool (*)(void*);
 using CommitIcbFn = uint32_t (*)(void*, void*);
 using EngineResetFn = bool (*)(void*, uint32_t, uint32_t*);
 using VcnInitHwFn = bool (*)(void*, uint32_t);
+using HwInitRingFn = uint32_t (*)(void*);
 
 struct VmFaultInfo {
     uint64_t address;
@@ -103,11 +104,14 @@ VcnBoolFn gVcnEnableTimestampIrq {nullptr};
 CommitIcbFn gOrgCommitVcn2Dec {nullptr};
 CommitIcbFn gOrgCommitVcn2Enc {nullptr};
 EngineResetFn gOrgEngineReset {nullptr};
+HwInitRingFn gOrgHwInitRing {nullptr};
+HwInitRingFn gOrgHwResetRing {nullptr};
 VcnInitHwFn gVcnInitHardware {nullptr};
 GetVmFaultInfoFn gFnGetVmFaultInfo {nullptr};
 ClearVmFaultFn gFnClearVmFault {nullptr};
 void* gVcnHwObj {nullptr};
 void* gVcn2EngineObj {nullptr};
+bool gDecodeChannelLayoutVerified {false};
 bool gEngineResetting {false};
 bool gGroupResetting {false};
 uint32_t gReplayActiveMask {0U};
@@ -122,6 +126,8 @@ uint32_t gX6000VtableFixed {0U};
 uint32_t gVideoCmdGuarded {0U};
 uint32_t gVcnFaultsCleared {0U};
 uint32_t gVcnEngineResets {0U};
+uint32_t gVcnRingClears {0U};
+uint32_t gVcnResetRingClears {0U};
 
 // IORegistry contains a startup snapshot. Expose the existing counters by
 // reference so monitoring does not allocate or publish from a reset handler.
@@ -134,6 +140,10 @@ SYSCTL_UINT(_debug_turboapu_vcn, OID_AUTO, fence_replays, CTLFLAG_RD | CTLFLAG_L
             "VCN fence-only replay submissions");
 SYSCTL_UINT(_debug_turboapu_vcn, OID_AUTO, faults_cleared, CTLFLAG_RD | CTLFLAG_LOCKED, &gVcnFaultsCleared, 0,
             "Matching MMHUB faults cleared during VCN recovery");
+SYSCTL_UINT(_debug_turboapu_vcn, OID_AUTO, ring_clears, CTLFLAG_RD | CTLFLAG_LOCKED, &gVcnRingClears, 0,
+            "Decode command rings cleared after hardware ring initialization");
+SYSCTL_UINT(_debug_turboapu_vcn, OID_AUTO, reset_ring_clears, CTLFLAG_RD | CTLFLAG_LOCKED, &gVcnResetRingClears, 0,
+            "Decode command rings cleared before hardware ring reset");
 
 void registerRecoveryCounters() {
     static bool registered = false;
@@ -143,6 +153,8 @@ void registerRecoveryCounters() {
     sysctl_register_oid(&sysctl__debug_turboapu_vcn_group_resets);
     sysctl_register_oid(&sysctl__debug_turboapu_vcn_fence_replays);
     sysctl_register_oid(&sysctl__debug_turboapu_vcn_faults_cleared);
+    sysctl_register_oid(&sysctl__debug_turboapu_vcn_ring_clears);
+    sysctl_register_oid(&sysctl__debug_turboapu_vcn_reset_ring_clears);
 }
 
 bool patchHwVtableSlot(KernelPatcher& patcher, size_t id, const char* symbol, uint32_t oldDisp, uint32_t newDisp,
@@ -236,6 +248,10 @@ constexpr size_t kHwEngineVcn0Offset = 0x3F8U; // 0x3B8 + 8 * 8 (kAMDHWEngineTyp
 constexpr size_t kAccelHwOffset = 0x5C8U;      // AMDAccelChannel::m_pHW (+0x18 is AMDGraphicsAccelerator*)
 constexpr size_t kAccelHwChannelOffset = 0xE8U;
 constexpr size_t kHwChannelGetTypeVtableOff = 0x120U;
+
+constexpr size_t kHwChannelSentOffset = 0x80U;
+constexpr size_t kHwChannelDoneOffset = 0x84U;
+constexpr size_t kVcnEngineChannelsOffset = 0xC0U;
 
 constexpr size_t kVcnEngineDecUsersOff = 0x2B8U;
 constexpr size_t kVcnEngineEncUsersOff = 0x2BCU;
@@ -828,6 +844,122 @@ uint32_t wrapCommitVcn2Enc(void* self, void* infoPtr) {
     return gOrgCommitVcn2Enc != nullptr ? gOrgCommitVcn2Enc(self, infoPtr) : 0U;
 }
 
+// The X5000HWLibs decode ring is a 256-entry command descriptor ring reused
+// across VideoToolbox sessions. Its slot stores the full frame descriptor,
+// including the IB GPU address. Clear the ring in two cases:
+//  - after a successful init, so slots beyond a short session's write pointer
+//    do not keep descriptors from an earlier session;
+//  - before a decode queue reset, when the channel is drained. VCN firmware can
+//    replay the current session's descriptors after reset; its MMHUB support
+//    buffer reads would otherwise outlive the session and hit unmapped pages.
+bool clearDecodeRing(void* q) {
+    if (q == nullptr) {
+        return false;
+    }
+    const auto queueBase = reinterpret_cast<uintptr_t>(q);
+    const uint32_t allocated = *reinterpret_cast<const uint32_t*>(queueBase + 0x18U);
+    const uint64_t ringBase = *reinterpret_cast<const uint64_t*>(queueBase + 0x38U);
+    const uint32_t slots = *reinterpret_cast<const uint32_t*>(queueBase + 0x54U);
+    const uint32_t stride = *reinterpret_cast<const uint32_t*>(queueBase + 0x58U);
+    if (!canClearVcnRing(ringBase, slots, stride, allocated)) {
+        return false;
+    }
+    memset(reinterpret_cast<void*>(static_cast<uintptr_t>(ringBase)), 0,
+           static_cast<size_t>(slots) * stride);
+    return true;
+}
+
+bool readDecodeChannelSentDone(uint32_t& sent, uint32_t& done) {
+    if (!__atomic_load_n(&gDecodeChannelLayoutVerified, __ATOMIC_ACQUIRE)) {
+        return false;
+    }
+    auto* engine = __atomic_load_n(&gVcn2EngineObj, __ATOMIC_ACQUIRE);
+    if (engine == nullptr) {
+        return false;
+    }
+    auto* channel = *reinterpret_cast<void* const*>(reinterpret_cast<uintptr_t>(engine) + kVcnEngineChannelsOffset);
+    if (channel == nullptr) {
+        return false;
+    }
+    const auto base = reinterpret_cast<uintptr_t>(channel);
+    sent = *reinterpret_cast<const uint32_t*>(base + kHwChannelSentOffset);
+    done = *reinterpret_cast<const uint32_t*>(base + kHwChannelDoneOffset);
+    return true;
+}
+
+uint32_t wrapHwInitRing(void* q) {
+    if (gOrgHwInitRing == nullptr) {
+        return 3U;
+    }
+    const uint32_t result = gOrgHwInitRing(q);
+    if (result == 0U && clearDecodeRing(q)) {
+        __atomic_fetch_add(&gVcnRingClears, 1U, __ATOMIC_RELAXED);
+    }
+    return result;
+}
+
+uint32_t wrapHwResetRing(void* q) {
+    if (gOrgHwResetRing == nullptr) {
+        return 0U;
+    }
+    if (q != nullptr) {
+        uint32_t sent = 0U;
+        uint32_t done = 0U;
+        const bool valid = readDecodeChannelSentDone(sent, done);
+        const bool recovery = __atomic_load_n(&gEngineResetting, __ATOMIC_ACQUIRE) ||
+                              __atomic_load_n(&gGroupResetting, __ATOMIC_ACQUIRE);
+        if (shouldClearDecodeRingBeforeReset(valid, recovery, sent, done) && clearDecodeRing(q)) {
+            __atomic_fetch_add(&gVcnResetRingClears, 1U, __ATOMIC_RELAXED);
+        }
+    }
+    return gOrgHwResetRing(q);
+}
+
+// Check the loaded image before using the 25G450 queue and channel offsets.
+// A matching symbol alone does not guarantee the same object layout.
+template <size_t N>
+bool matchesVcnCode(KernelPatcher& patcher, size_t id, mach_vm_address_t slide, size_t size,
+                    const char* symbol, size_t offset, const char (&bytes)[N]) {
+    const auto address = PatchUtils::solveSymbolSafe(patcher, id, symbol);
+    if (address == 0 || address < slide || address - slide >= size) {
+        return false;
+    }
+    const size_t available = size - (address - slide);
+    return offset <= available && N - 1 <= available - offset &&
+           memcmp(reinterpret_cast<const void*>(address + offset), bytes, N - 1) == 0;
+}
+
+bool verifyDecodeRingLayout(KernelPatcher& patcher, size_t id, mach_vm_address_t slide, size_t size) {
+    // The allocator stores slots * stride at +0x18 and the CPU pointer at +0x38.
+    return matchesVcnCode(patcher, id, slide, size, "_queue_decode_2_0_init_ring", 0x10,
+                          "\x8b\x77\x54\x0f\xaf\x77\x58\x48\x89\x77\x18") &&
+           matchesVcnCode(patcher, id, slide, size, "_queue_decode_2_0_init_ring", 0x47,
+                          "\x48\x89\x43\x38") &&
+           matchesVcnCode(patcher, id, slide, size, "_queue_decode_2_0_hw_init_ring", 0,
+                          "\x55\x48\x89\xe5\x41\x57\x41\x56\x41\x54\x53\x48\x8b\x47\x08") &&
+           matchesVcnCode(patcher, id, slide, size, "_queue_decode_2_0_hw_init_ring", 0x1e,
+                          "\x48\x83\x7f\x38\x00") &&
+           matchesVcnCode(patcher, id, slide, size, "_queue_decode_2_0_hw_init_ring", 0x3a,
+                          "\x41\x8b\x7e\x54\x41\x0f\xaf\x7e\x58") &&
+           matchesVcnCode(patcher, id, slide, size, "_queue_decode_2_0_hw_reset_ring", 0,
+                          "\x55\x48\x89\xe5\x41\x56\x53\x48\x89\xfb\x48\x8b\x7f\x08") &&
+           matchesVcnCode(patcher, id, slide, size, "_queue_decode_2_0_hw_reset_ring", 0x19,
+                          "\xbe\x01\x00\x00\x00\xba\x69\x02\x00\x00");
+}
+
+bool verifyDecodeChannelLayout(KernelPatcher& patcher, size_t id, mach_vm_address_t slide, size_t size) {
+    // Verify the first channel pointer and its submitted and completed stamps.
+    return matchesVcnCode(patcher, id, slide, size,
+                          "__ZN30AMDRadeonX6000_AMDVCN2HWEngine18allocateHWChannelsEv", 0x2b,
+                          "\x4c\x89\xbb\xc0\x00\x00\x00") &&
+           matchesVcnCode(patcher, id, slide, size,
+                          "__ZN27AMDRadeonX6000_AMDHWChannel19submitCommandBufferEP30AMD_SUBMIT_COMMAND_BUFFER_INFO",
+                          0x130, "\x41\x8b\x46\x18\x89\x83\x80\x00\x00\x00") &&
+           matchesVcnCode(patcher, id, slide, size,
+                          "__ZN27AMDRadeonX6000_AMDHWChannel27getCommandLastReadTimestampEv", 0x4,
+                          "\x8b\x87\x84\x00\x00\x00");
+}
+
 } // namespace
 
 void VcnMediaController::requestX6000Load() {
@@ -854,6 +986,30 @@ OSObject* VcnMediaController::allocVcn2Engine() {
         __atomic_store_n(&gVcn2Allocated, true, __ATOMIC_RELEASE);
     }
     return obj;
+}
+
+void VcnMediaController::processHWLibs(KernelPatcher& patcher, size_t id, mach_vm_address_t slide, size_t size,
+                                       const HardwareProfile& profile, bool hasExternalAmdGpu) {
+    if (!shouldClearDecodeRing(profile, Config::current(), hasExternalAmdGpu,
+                               getKernelVersion() == KernelVersion::Tahoe)) {
+        return;
+    }
+    if (!verifyDecodeRingLayout(patcher, id, slide, size)) {
+        SYSLOG("TurboAPU", "VCN: unrecognized decoder ring layout; skipping ring clears");
+        return;
+    }
+    KernelPatcher::RouteRequest initRingRoute {
+        "_queue_decode_2_0_hw_init_ring", wrapHwInitRing, gOrgHwInitRing};
+    if (!patcher.routeMultiple(id, &initRingRoute, 1, slide, size) || gOrgHwInitRing == nullptr) {
+        patcher.clearError();
+        SYSLOG("TurboAPU", "VCN: decoder ring init hook unavailable; stale command slots are not cleared");
+    }
+    KernelPatcher::RouteRequest resetRingRoute {
+        "_queue_decode_2_0_hw_reset_ring", wrapHwResetRing, gOrgHwResetRing};
+    if (!patcher.routeMultiple(id, &resetRingRoute, 1, slide, size) || gOrgHwResetRing == nullptr) {
+        patcher.clearError();
+        SYSLOG("TurboAPU", "VCN: decoder ring reset hook unavailable; current-session slots are not cleared");
+    }
 }
 
 void VcnMediaController::processX5000(KernelPatcher& patcher, size_t id, mach_vm_address_t slide, size_t size,
@@ -953,8 +1109,6 @@ void VcnMediaController::processX5000(KernelPatcher& patcher, size_t id, mach_vm
 
 void VcnMediaController::processX6000(KernelPatcher& patcher, size_t id, mach_vm_address_t slide, size_t size,
                                       const HardwareProfile& profile, bool hasExternalAmdGpu) {
-    (void)slide;
-    (void)size;
     const uint8_t codecs = selectCodecMask(profile, Config::current(), hasExternalAmdGpu);
     if (codecs == CodecNone) {
         return;
@@ -968,6 +1122,15 @@ void VcnMediaController::processX6000(KernelPatcher& patcher, size_t id, mach_vm
         return;
     }
     gVcn2EngineMC = reinterpret_cast<const OSMetaClass*>(mcSym);
+
+    if (shouldClearDecodeRing(profile, Config::current(), hasExternalAmdGpu,
+                              getKernelVersion() == KernelVersion::Tahoe)) {
+        const bool verified = verifyDecodeChannelLayout(patcher, id, slide, size);
+        __atomic_store_n(&gDecodeChannelLayoutVerified, verified, __ATOMIC_RELEASE);
+        if (!verified) {
+            SYSLOG("TurboAPU", "VCN: unrecognized decoder channel layout; skipping pre-reset ring clear");
+        }
+    }
 
     gMetaPairs[0].x6000 = reinterpret_cast<const OSMetaClass*>(
         patcher.solveSymbol(id, "__ZN37AMDRadeonX6000_AMDGraphicsAccelerator10gMetaClassE"));

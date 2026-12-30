@@ -39,6 +39,34 @@ If provider identity is missing or ambiguous, the X5000 target is unavailable, o
 sizes disagree, the mixed request returns `kIOReturnUnsupported`. If the X6000 entry cannot
 be guarded, the bridge remains disabled. See [diagnostics](TESTING_AND_DEBUGGING.md#stable-clock-routing).
 
+### Decode ring reuse on Tahoe
+
+On a Ryzen 7 PRO 4750U with macOS 26.7.5 (25G450), repeated short hardware
+decode sessions alongside H.264 encoding could stall VCN0Dec within seconds.
+The X5000HWLibs ring on this system has 256 slots of 256 bytes. Each slot
+holds a frame descriptor with a GPU address.
+
+Two observations explain why both clears are needed.
+
+- A session that submitted two frames left the previous session's third
+  descriptor intact. The MMHUB client 29 read fault matched the old indirect
+  buffer address in that slot. Clear the ring after successful initialization.
+- With only the initialization clear, a reset could still replay the current
+  session's first descriptor. The hardware writeback stamp moved backwards
+  and the fault matched a support buffer released at teardown. Clear before
+  the native reset when the submitted and completed stamps match. Skip this
+  clear during engine or group recovery.
+
+Both hooks require VCN 2.2, enabled hardware video and matching HWLibs
+instructions. The pre-reset path also requires matching X6000 channel
+instructions. The driver checks the kernel pointer, alignment, slot count,
+stride and allocation length before writing. The test unit reports PCI
+`0x1636` revision `0xD1`, which TurboAPU currently classifies as Lucienne.
+
+The [isolated test procedure](TESTING_AND_DEBUGGING.md#vcn2-decode-ring-regression)
+checks both live clear counters. These checks cover the two observed read
+faults. Other fault types and recovery after a fault need separate validation.
+
 ## 2. User-Space `AMDRadeonVADriver2` & `AppleGVA` Patches (`DisplayPatches`)
 - `AppleGVA` accelerator check (`VT_slotted` / `AppleGVA_accelerators`) and `AMDRadeonVADriver`/`VADriver2` family checks (`0x8D` -> `0x8E`, `Addr::Lib::Create` non-destructive `cmp reg, reg`).
 - VCN2 Encode command/feedback stride fixes: `Vcn2EncCommand::getFeedbackSize` (`0x28 -> 0x30`), `Vcn2EncCommand::C2Ev` (`+0xDC -> +0x80`, `0x4E8 -> 0x544`), `ProcessEncodeStatus` stride (`0x28/0xA4 -> 0x30`), and `Vcn2Encoder::setEncodeParams` source pitch.

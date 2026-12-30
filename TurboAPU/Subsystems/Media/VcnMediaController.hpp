@@ -71,6 +71,37 @@ inline constexpr StableClockFn selectStableClockHandler(bool bridgeActive, bool 
     return x5000Bytes != 0 && x5000Bytes == x6000Bytes ? x5000 : nullptr;
 }
 
+// Renoir-family APUs (Renoir, Lucienne, Cezanne, Barcelo) share VCN 2.2 and
+// the reused X5000HWLibs decode ring. Do not key this on the Renoir family
+// enum alone: the 25G450 test unit (0x1636, revision 0xD1) is classified as
+// Lucienne.
+inline bool shouldClearDecodeRing(const HardwareProfile& profile, const Config& cfg,
+                                  bool hasExternalAmdGpu, bool isTahoe) {
+    return isTahoe && profile.architecture == ApuArchitecture::VegaGfx9 &&
+           profile.vcn == VcnVersion::Vcn22 &&
+           selectCodecMask(profile, cfg, hasExternalAmdGpu) != CodecNone;
+}
+
+// The decode channel's sent (+0x80) and done (+0x84) stamps are sampled before
+// a queue reset. Both stamps wrap at 32 bits, so zero alone does not imply
+// an empty queue. Engine and group recovery own the queue state.
+inline constexpr bool shouldClearDecodeRingBeforeReset(bool channelValid, bool recoveryActive, uint32_t sent,
+                                                       uint32_t done) {
+    return channelValid && !recoveryActive && done == sent;
+}
+
+// A decode command ring is written by the CPU and read by VCN firmware. The
+// driver's queue object stores a ring pointer and geometry; never trust it
+// without a kernel-space and size check. The ring is 256 x 256 B on 25G450.
+inline constexpr bool canClearVcnRing(uint64_t base, uint32_t slots, uint32_t stride,
+                                      uint32_t allocated) {
+    const uint64_t bytes = static_cast<uint64_t>(slots) * static_cast<uint64_t>(stride);
+    return base >= 0xffffff8000000000ULL && (base & 7ULL) == 0ULL &&
+           slots != 0U && slots <= 0x1000U &&
+           stride >= 0x20U && stride <= 0x1000U &&
+           bytes <= 0x100000ULL && bytes == allocated && base <= UINT64_MAX - bytes;
+}
+
 class VcnQuotaTracker {
 public:
     static constexpr uint32_t kDefaultMaxConcurrent = 4;
@@ -111,6 +142,8 @@ private:
 #ifdef KERNEL
 class VcnMediaController {
 public:
+    static void processHWLibs(KernelPatcher& patcher, size_t id, mach_vm_address_t slide, size_t size,
+                              const HardwareProfile& profile, bool hasExternalAmdGpu);
     static void processX5000(KernelPatcher& patcher, size_t id, mach_vm_address_t slide, size_t size,
                              const HardwareProfile& profile, bool hasExternalAmdGpu);
     static void processX6000(KernelPatcher& patcher, size_t id, mach_vm_address_t slide, size_t size,

@@ -33,6 +33,7 @@ test: gen-patches
 	./build/Tests/test_memory_fallback
 	clang++ -std=c++17 -Wall -Wextra -Werror -ITurboAPU Tests/test_memory_policy.cpp -o build/Tests/test_memory_policy
 	./build/Tests/test_memory_policy
+	python3 -B Tests/vcn_repro/ring.py
 	python3 -B Tests/test_uma_bench.py
 	python3 -B Tests/test_uma_experience.py
 	python3 -B Tests/test_uma_daily.py

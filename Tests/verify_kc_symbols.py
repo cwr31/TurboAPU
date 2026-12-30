@@ -536,9 +536,14 @@ PATTERN_GROUPS = [
 
 _ROUTE_CALL = re.compile(r"PatchUtils::routeSymbolSafe\s*\(([^;]+)\);", re.DOTALL)
 _TX_ROUTE_CALL = re.compile(r"\brouteRequired\s*\(([^;]+)\);", re.DOTALL)
+_RING_ROUTE = re.compile(
+    r'KernelPatcher::RouteRequest\s+\w+\s*\{\s*"(_queue_decode_2_0_hw_(?:init|reset)_ring)"'
+    r'\s*,\s*\w+\s*,\s*(\w+)\s*\}'
+)
+_RING_SYMBOLS = ("_queue_decode_2_0_hw_init_ring", "_queue_decode_2_0_hw_reset_ring")
 _ROUTE_KEXTS = (
     "com.apple.kext.AMDRadeonX5000",
-    "com.apple.kext.AMDRadeonX5000HWLibs",
+    HWLIBS,
     "com.apple.kext.AMDRadeonX6000",
     "com.apple.kext.AMDRadeonX6000HWServices",
     "com.apple.kext.AMDRadeonX6000HWLibs",
@@ -552,10 +557,13 @@ _ROUTE_KEXTS = (
 
 
 def parse_route_calls(source_root: pathlib.Path) -> list[tuple[str, str, str, bool]]:
-    """Extracts (filename, symbol, org_var, long_route) from every PatchUtils::routeSymbolSafe call."""
+    """Extract helper routes and the decoder ring RouteRequests for trampoline checks."""
     routes: list[tuple[str, str, str, bool]] = []
     for path in sorted(list(source_root.rglob("*.cpp")) + list(source_root.rglob("*.hpp"))):
         text = path.read_text(encoding="utf-8", errors="ignore")
+        # Lilu routeMultiple can use a 14-byte jump. Check the longest case.
+        for symbol, original in _RING_ROUTE.findall(text):
+            routes.append((path.name, symbol, original, True))
         for match in _ROUTE_CALL.finditer(text):
             call = match.group(1)
             sym_match = re.search(r'"([^"]+)"', call)
@@ -718,24 +726,78 @@ def verify_clock_bridge(data: bytes, routes: list[tuple[str, str, str, bool]]) -
     return [] if bodies[0] == bodies[1] else ["clock bridge shared-client implementation mismatch"]
 
 
-def verify_routes(data: bytes, routes: list[tuple[str, str, str, bool]]) -> tuple[list[str], int]:
+def verify_vcn_code(data: bytes, source: str) -> list[str]:
+    """Compare the driver's exact runtime guards against their KC symbols."""
+    prefix = r'matchesVcnCode\s*\(\s*patcher\s*,'
+    calls = re.findall(
+        prefix + r'\s*id\s*,\s*slide\s*,\s*size\s*,\s*'
+        r'"([^"]+)"\s*,\s*(0x[0-9a-fA-F]+|0)\s*,\s*"((?:\\x[0-9a-fA-F]{2})+)"\s*\)',
+        source,
+    )
+    if not calls or len(calls) != len(re.findall(prefix, source)):
+        return ["Incomplete VCN runtime checks parsed from VcnMediaController.cpp"]
+    failures = []
+    hwlibs = get_kext_symbol_bounds(data, HWLIBS)
+    x6000 = get_kext_symbol_bounds(data, "com.apple.kext.AMDRadeonX6000")
+    for symbol, offset, literal in calls:
+        bounds = hwlibs if symbol.startswith("_queue_decode_2_0_") else x6000
+        start, size = bounds.get(symbol, (0, 0))
+        delta = int(offset, 0)
+        pattern = bytes.fromhex(literal.replace("\\x", ""))
+        if size < delta + len(pattern) or not data.startswith(pattern, start + delta):
+            failures.append(f"VCN runtime check mismatch: {symbol}+{delta:#x}")
+
+    # Verify the native return paths and reset sequence beyond the layout guards.
+    def check(symbol, *patterns):
+        start, size = hwlibs.get(symbol, (0, 0))
+        body = data[start:start + size]
+        for pattern in patterns:
+            if bytes.fromhex(pattern) not in body:
+                failures.append(f"VCN decode ring {symbol} missing {pattern}")
+
+    check("_queue_decode_2_0_init_ring", "b8 03 00 00 00 0f 45 c1")
+    check("_queue_decode_2_0_hw_init_ring", "41 89 5e 50", "bb 03 00 00 00 89 d8")
+    check("_queue_decode_2_0_hw_reset_ring",
+          "0d 00 00 01 00",
+          "ba 04 00 00 00",
+          "ba 64 02 00 00",
+          "ba 16 00 00 00",
+          "ba 65 02 00 00",
+          "25 ff ff ff 7f",
+          "31 c0 5b 41 5e 5d c3")
+    return failures
+
+
+def verify_routes(data: bytes, routes: list[tuple[str, str, str, bool]], os_name: str) -> tuple[list[str], int]:
     """Verifies that routed symbols fit their trampoline jump and do not relocate RIP-relative ops."""
-    bounds: dict[str, tuple[int, int]] = {}
-    for bundle_id in _ROUTE_KEXTS:
-        bounds.update(get_kext_symbol_bounds(data, bundle_id))
+    by_bundle = {bundle: get_kext_symbol_bounds(data, bundle) for bundle in _ROUTE_KEXTS}
+    bounds = {symbol: span for symbols in by_bundle.values() for symbol, span in symbols.items()}
+    hwlibs = by_bundle[HWLIBS]
 
     failures: list[str] = []
     # X5000Memory installs this route directly through Image::install.
     end_dma = "__ZN29AMDRadeonX5000_AMDHWVMContext13endDMAUpdatesEb"
     if end_dma in bounds:
         routes = routes + [("X5000Memory.cpp", end_dma, "originalEndDMAUpdate", True)]
+
+    # The ring hooks are Tahoe-only and must resolve in X5000HWLibs.
+    tahoe = parse_version(os_name)[0] == 26
+    if tahoe:
+        for symbol in _RING_SYMBOLS:
+            if not any(sym == symbol for _, sym, _, _ in routes):
+                failures.append(f"missing decoder ring route declaration: {symbol}")
+            if symbol not in hwlibs:
+                failures.append(f"missing decoder ring symbol in {HWLIBS}: {symbol}")
     checked = 0
     rip_candidates: list[tuple[str, str, str, int, int]] = []
     for source_file, sym, org_var, long_route in routes:
-        if sym not in bounds:
+        if sym in _RING_SYMBOLS and not tahoe:
+            continue
+        symbols = hwlibs if sym in _RING_SYMBOLS else bounds
+        if sym not in symbols:
             continue
         checked += 1
-        addr, body_size = bounds[sym]
+        addr, body_size = symbols[sym]
         req = 14 if long_route else 5
         if body_size < req:
             failures.append(
@@ -859,11 +921,13 @@ def main() -> int:
         x5_defined = get_defined_kext_symbols(blob, "com.apple.kext.AMDRadeonX5000")
         missing_x5_nsect = [s for s in X5000_DEFINED_SYMBOLS if s not in x5_defined]
         pattern_failures, pattern_checks, pattern_skipped = verify_patterns(blob, patterns, os_name)
-        route_failures, route_checks = verify_routes(blob, routes)
+        route_failures, route_checks = verify_routes(blob, routes, os_name)
         pattern_failures = list(pattern_failures) + route_failures
         if os_name == "macOS 26.7.5":
             pattern_failures.extend(verify_unmap_submission(blob, get_kext_symbol_bounds(blob, X5000)))
             pattern_failures.extend(verify_clock_bridge(blob, routes))
+            source = project_root / "TurboAPU/Subsystems/Media/VcnMediaController.cpp"
+            pattern_failures.extend(verify_vcn_code(blob, source.read_text()))
         gfxoff_offset = read_gfxoff_offset(blob, "com.apple.kext.AMDRadeonX5000")
         expected_gfxoff = GFXOFF_OFFSET_BY_OS.get(os_name)
         gfxoff_ok = gfxoff_offset is not None and gfxoff_offset == expected_gfxoff
@@ -885,6 +949,7 @@ def main() -> int:
             skipped_note = f" ({pattern_skipped} version-gated skipped)" if pattern_skipped else ""
             if os_name == "macOS 26.7.5":
                 skipped_note += " + VCN stable clock ABI (3 queries, 2 requests)"
+                skipped_note += " + VCN decode ring ABI and runtime guards"
             print(
                 f"[PASS] {os_name}: {len(TARGET_BUNDLES)} bundles + {len(expected_syms)} symbols + "
                 f"{len(X6000FB_DEFINED_SYMBOLS)} X6000FB + {len(X5000_DEFINED_SYMBOLS)} X5000 N_SECT + "

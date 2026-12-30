@@ -57,6 +57,23 @@ targets with two slots. The tests model the measured padded sizes.
 The optional CPU benchmark extracts both implementations from this repository
 and compares them with mock objects and an uncontended lock.
 
+### VCN2 decode ring layout on macOS 26.7.5 (25G450)
+
+The local X5000HWLibs `_queue_decode_2_0_init_ring` stores the product of
+the slot count and stride (`+0x54` and `+0x58`) at `+0x18` and the CPU
+mapping at `+0x38`. The hardware initialization routine tests this pointer,
+uses the same geometry and returns zero on success. The reset routine
+programs the decode ring registers. The X6000 engine's
+`allocateHWChannels` stores its first channel at `+0xC0`.
+`AMDHWChannel::submitCommandBuffer` writes the submitted stamp at `+0x80`,
+and `getCommandLastReadTimestamp` reads the completed stamp at `+0x84`.
+
+The bridge checks the corresponding instruction sequences in the loaded
+images. `Tests/verify_kc_symbols.py` compares those checks with the local
+kernel collection, including the entry bytes for both replacement routes.
+The [decode ring investigation](VCN2_MEDIA_BRIDGE.md#decode-ring-reuse-on-tahoe)
+describes the matching MMHUB read faults and the synthetic VideoToolbox workload.
+
 For empirical macOS 13–26 bring-up findings and ABI structure verification notes, see [INTEROP_NOTES.md](INTEROP_NOTES.md).
 
 ### SMU12 profile selection

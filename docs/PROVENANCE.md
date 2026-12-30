@@ -84,6 +84,29 @@ kernel collection, including the entry bytes for both replacement routes.
 The [decode ring investigation](VCN2_MEDIA_BRIDGE.md#decode-ring-reuse-on-tahoe)
 describes the matching MMHUB read faults and the synthetic VideoToolbox workload.
 
+### VCN2 recovery and fence replay on 25G450
+
+In X6000, `AMDVCN2HWEngine::allocateHWChannels` and `AMDHWChannel::init`
+associate the channel table at engine `+0xC0` with a ring index at channel
+`+0x18`. `AMDVCNHWEngine::startQueue` and `stopQueue` use separate decoder
+and encoder reference counts at `+0x2B8` and `+0x2BC`. The encoder owns two
+rings. `AMDVCN2HWEngine::initHardware` and `releaseHardware` accept queue
+selectors 8, 9 and 10. X5000's `AMDGFX9VMM::getVMFaultInfo` supplies the
+MMHUB snapshot used before and after reset.
+
+X6000's `AMDVCN2DecChannel` and `AMDVCN2EncChannel` cache the NOP width in
+words at `+0x14C`. Their `generateNOPs` can return the requested word count
+after a TTL failure. Replay checks the status of the TTL query, build and
+submit calls directly (virtual offsets `0x90`, `0x98` and `0xA0`).
+In X5000HWLibs, `AmdTtlServices::queryCommandInfo` and the decode and
+encode 2.0 `get_command_size` and `build_command` tables give these layouts.
+Offsets are in bytes from the start of the frame.
+
+| Frame | NOP slot and fill | Fence slot | Fence offset | Stamp offset |
+| --- | --- | --- | --- | --- |
+| Decode | 0, seven register/value pairs | 2 | `0x48` | `0x4C` |
+| Encode and LLQ | `0x12`, five zero words | `0x15` | `0x14` | `0x20` |
+
 For empirical macOS 13–26 bring-up findings and ABI structure verification notes, see [INTEROP_NOTES.md](INTEROP_NOTES.md).
 
 ### SMU12 profile selection

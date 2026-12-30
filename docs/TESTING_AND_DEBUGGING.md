@@ -74,6 +74,14 @@ Inspect the worker logs, `result.json` and the kernel log for VCN0Dec or MMHUB
 errors. A session taking more than 0.3 seconds stops the trial even if it
 closed normally. Record that attempt separately from any completed run.
 
+A run with zero recovery counters exercises normal queue turnover only.
+For reset coverage, `make test` runs the reset and commit wrappers with
+mocked hardware callbacks and checks selected events from an earlier
+25G450 fault in `Tests/vcn_repro/cause-01.txt`. A reset can write the
+submitted stamp into the writeback field. To confirm real recovery, look
+for subsequent frames completing and check for recurring faults. A matching
+writeback or an increase in `fence_replays` alone cannot establish progress.
+
 ## 3. Offline Forensics from a Mounted Test Disk
 When a test volume (e.g. `/Volumes/TestOS`) fails to boot or hangs before login:
 1. Check `/Volumes/TestOS/Library/Logs/DiagnosticReports/` for `.panic`, `.ips`, or `.gpuRestart` files.

@@ -218,6 +218,27 @@ int main() {
         static_assert(!selectStableClockHandler(true, false, true, 400, 400, gfx9, nullptr));
     }
 
+    // Renoir reports scheduler channel 12 for decode, but the engine's
+    // channel table is indexed by ring. Reject a foreign engine's channel.
+    {
+        int dec = 12, enc = 13, llq = 14, foreign = 12;
+        const void* rings[] = {&dec, &enc, &llq};
+        assert(ownsVcnRing(&dec, rings, 0));
+        assert(ownsVcnRing(&enc, rings, 1));
+        assert(ownsVcnRing(&llq, rings, 2));
+        assert(!ownsVcnRing(&dec, rings, 12));
+        assert(!ownsVcnRing(&foreign, rings, 0));
+        assert(!ownsVcnRing(&llq, rings, 1));
+        assert(!ownsVcnRing(nullptr, rings, 0));
+        constexpr VcnQueues decoder {1, 0}, encoder {0, 1}, shared {2, 1}, mixed {1, 3};
+        static_assert(decoder.activeRings() == 1 && decoder.sharedRings() == 0);
+        static_assert(encoder.activeRings() == 6 && encoder.sharedRings() == 0);
+        static_assert(shared.activeRings() == 7 && shared.sharedRings() == 1);
+        static_assert(mixed.activeRings() == 7 && mixed.sharedRings() == 6);
+        static_assert(vcnDecodeFence.ibWords() == 14 && vcnDecodeFence.fenceSlot == 2);
+        static_assert(vcnEncodeFence.ibWords() == 5 && vcnEncodeFence.fenceSlot == 0x15);
+    }
+
     // VCN 2.2 decode ring eligibility and queue bounds.
     {
         // Decode ring clearing checks the queue's kernel pointer and geometry

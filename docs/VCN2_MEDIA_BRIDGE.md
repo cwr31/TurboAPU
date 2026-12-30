@@ -13,8 +13,10 @@ Apple's `AMDRadeonX5000` (GFX9) lacks native VCN2 support, whereas `AMDRadeonX60
    - `patchMmhubMmioBarrier` enables MMIO REQ readback in `AMDGFX9VMM::programAndInvalidateVM` for `hubType != 0` (MMHUB).
    - `wrapInitializeVMInvalidateFrame` copies the GFXHUB `POLL_REG_MEM` REQ barrier template into the MMHUB slot in `AMDGFX9SDMAChannel::initializeVMInvalidateFrame`.
 4. **Reset, Fence-Only Replay & Command Guard**:
-   - `wrapEngineReset` and `wrapResetHardwareAndReplay` stop/restart companion VCN2 queues (`8`, `9`, `10`, `12`) so `HWLibs` `active_queue_count` drops to 0 and performs a full reset, clearing any matching MMHUB VM fault.
-   - `wrapCommitVcn2Dec` / `wrapCommitVcn2Enc` replay fence-only / zero-IB submissions as NOP + fence packets.
+   - `wrapResetHardwareAndReplay` checks the APU hardware, engine and channel table. The channel's ring index selects decode, encode or low-latency encode (LLQ). Scheduler IDs and queue selectors have different meanings. JPEG and foreign channels keep the native path.
+   - `wrapEngineReset` restores queues and timestamp interrupts while the scheduler is paused. Starting a queue after replay can erase newly submitted descriptors. With one user, the driver stops and starts the encoder once for both encode rings. With multiple users, it releases and initializes each active hardware ring directly to preserve reference counts.
+   - Even on partial failure the driver attempts to restore every queue it stopped. It clears the MMHUB fault only after successful restoration and a second matching read of address, status, VMID, client and access. If either hardware helper is unavailable, the original reset handles the requested ring.
+   - `wrapCommitVcn2Dec` and `wrapCommitVcn2Enc` use the TTL command builders for skipped (`flags & 2`) or empty indirect buffers. They verify command IDs and sizes, the generated NOPs, the fence stamp and all remaining template bytes before submission. The callback returns the requested timestamp even on failure. Only successful submissions increment `fence_replays`. Completion requires independent evidence.
    - `installVideoCommandGuard` redirects failed `fetchResource` branches in `AMDAccelVideoContext::processCommand` to the error completion path.
 
 ### Shared-client stable clocks

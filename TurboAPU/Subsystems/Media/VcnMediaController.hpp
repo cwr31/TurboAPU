@@ -71,6 +71,57 @@ inline constexpr StableClockFn selectStableClockHandler(bool bridgeActive, bool 
     return x5000Bytes != 0 && x5000Bytes == x6000Bytes ? x5000 : nullptr;
 }
 
+// AMDHWChannel indices are scheduler IDs. The VCN2 engine owns three rings
+// and two queue references. The encoder and its LLQ share one reference.
+struct VcnQueues {
+    uint32_t dec;
+    uint32_t enc;
+
+    constexpr uint32_t activeRings() const {
+        return (dec ? 1U : 0U) | (enc ? 6U : 0U);
+    }
+
+    constexpr uint32_t sharedRings() const {
+        return (dec > 1U ? 1U : 0U) | (enc > 1U ? 6U : 0U);
+    }
+};
+
+inline bool ownsVcnRing(const void* channel, const void* const* rings, uint32_t ring) {
+    return channel != nullptr && ring < 3U && rings[ring] == channel;
+}
+
+struct VcnFenceLayout {
+    uint32_t frameBytes;
+    uint32_t ibOffset;
+    uint32_t fenceOffset;
+    uint32_t fenceSlot;
+    uint32_t fenceId;
+    uint32_t fenceBytes;
+    uint32_t stampOffset;
+    uint32_t nopSlot;
+    uint32_t nopId;
+    uint32_t nopBytes;
+
+    constexpr uint32_t ibWords() const {
+        return (fenceOffset - ibOffset) / sizeof(uint32_t);
+    }
+
+    constexpr bool fits(uint32_t capacity) const {
+        return frameBytes <= capacity && ibOffset < fenceOffset && fenceOffset < frameBytes &&
+               (nopBytes == 4U || nopBytes == 8U) && (fenceOffset - ibOffset) % nopBytes == 0U &&
+               fenceBytes <= frameBytes - fenceOffset && stampOffset < fenceBytes &&
+               sizeof(uint32_t) <= fenceBytes - stampOffset && ((ibOffset | stampOffset) & 3U) == 0U;
+    }
+};
+
+// VCN2 TTL command selectors, IDs and byte widths. Stamp offsets are
+// relative to the fence. Each decode NOP occupies a register/value pair.
+inline constexpr VcnFenceLayout vcnDecodeFence {
+    0x100U, 0x10U, 0x48U, 2U, 0x10003U, 32U, 4U, 0U, 0x10001U, 8U};
+inline constexpr VcnFenceLayout vcnEncodeFence {
+    0x80U, 0U, 0x14U, 0x15U, 0x30004U, 16U, 12U, 0x12U, 0x30001U, 4U};
+static_assert(vcnDecodeFence.fits(vcnDecodeFence.frameBytes) && vcnEncodeFence.fits(vcnDecodeFence.frameBytes));
+
 // Renoir-family APUs (Renoir, Lucienne, Cezanne, Barcelo) share VCN 2.2 and
 // the reused X5000HWLibs decode ring. Do not key this on the Renoir family
 // enum alone: the 25G450 test unit (0x1636, revision 0xD1) is classified as

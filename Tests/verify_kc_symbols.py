@@ -740,7 +740,7 @@ def verify_vcn_code(data: bytes, source: str) -> list[str]:
     hwlibs = get_kext_symbol_bounds(data, HWLIBS)
     x6000 = get_kext_symbol_bounds(data, "com.apple.kext.AMDRadeonX6000")
     for symbol, offset, literal in calls:
-        bounds = hwlibs if symbol.startswith("_queue_decode_2_0_") else x6000
+        bounds = x6000 if "AMDRadeonX6000_" in symbol else hwlibs
         start, size = bounds.get(symbol, (0, 0))
         delta = int(offset, 0)
         pattern = bytes.fromhex(literal.replace("\\x", ""))

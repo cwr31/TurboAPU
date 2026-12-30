@@ -245,26 +245,26 @@ int main() {
         const auto picasso = lookupApuProfile(0x15DD, 0xC0);
         assert(renoir.family == ApuFamily::Renoir && lucienne.family == ApuFamily::Lucienne);
         assert(cezanne.family == ApuFamily::Cezanne && barcelo.family == ApuFamily::Barcelo);
-        assert(shouldClearDecodeRing(renoir, Config {}, false, true));
-        assert(shouldClearDecodeRing(lucienne, Config {}, false, true));
-        assert(shouldClearDecodeRing(cezanne, Config {}, false, true));
-        assert(shouldClearDecodeRing(barcelo, Config {}, false, true));
-        assert(!shouldClearDecodeRing(renoir, Config {}, false, false));
-        assert(!shouldClearDecodeRing(raven, Config {}, false, true));
-        assert(!shouldClearDecodeRing(picasso, Config {}, false, true));
+        assert(shouldClearDecodeRingOnInit(renoir, Config {}, false, true));
+        assert(shouldClearDecodeRingOnInit(lucienne, Config {}, false, true));
+        assert(shouldClearDecodeRingOnInit(cezanne, Config {}, false, true));
+        assert(shouldClearDecodeRingOnInit(barcelo, Config {}, false, true));
+        assert(!shouldClearDecodeRingOnInit(renoir, Config {}, false, false));
+        assert(!shouldClearDecodeRingOnInit(raven, Config {}, false, true));
+        assert(!shouldClearDecodeRingOnInit(picasso, Config {}, false, true));
         Config noVda {};
         noVda.disableVda = true;
-        assert(!shouldClearDecodeRing(lucienne, noVda, false, true));
-        assert(!shouldClearDecodeRing(lucienne, Config {}, true, true));
-        // The pre-reset clear runs only on a drained decode channel and never
+        assert(!shouldClearDecodeRingOnInit(lucienne, noVda, false, true));
+        assert(!shouldClearDecodeRingOnInit(lucienne, Config {}, true, true));
+        // Both clears run only on a drained decode channel and never
         // while engine or group recovery owns the queue.
-        assert(shouldClearDecodeRingBeforeReset(true, false, 0U, 0U));
-        assert(!shouldClearDecodeRingBeforeReset(true, false, 0U, UINT32_MAX));
-        assert(shouldClearDecodeRingBeforeReset(true, false, UINT32_MAX, UINT32_MAX));
-        assert(shouldClearDecodeRingBeforeReset(true, false, 5U, 5U));
-        assert(!shouldClearDecodeRingBeforeReset(true, false, 5U, 4U));
-        assert(!shouldClearDecodeRingBeforeReset(false, false, 5U, 5U));
-        assert(!shouldClearDecodeRingBeforeReset(true, true, 5U, 5U));
+        assert(shouldClearDecodeRing(true, false, 0U, 0U));
+        assert(!shouldClearDecodeRing(true, false, 0U, UINT32_MAX));
+        assert(shouldClearDecodeRing(true, false, UINT32_MAX, UINT32_MAX));
+        assert(shouldClearDecodeRing(true, false, 5U, 5U));
+        assert(!shouldClearDecodeRing(true, false, 5U, 4U));
+        assert(!shouldClearDecodeRing(false, false, 5U, 5U));
+        assert(!shouldClearDecodeRing(true, true, 5U, 5U));
     }
 
     // 3. AudioDcn (DCN 1.0 & DCN 2.1)

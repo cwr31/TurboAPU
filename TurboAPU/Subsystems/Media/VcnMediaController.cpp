@@ -15,6 +15,7 @@
 #include <IOKit/IOLib.h>
 #include <IOKit/IORegistryEntry.h>
 #include <IOKit/IOService.h>
+#include <kern/task.h>
 #include <libkern/OSKextLib.h>
 #include <libkern/c++/OSArray.h>
 #include <libkern/c++/OSDictionary.h>
@@ -113,6 +114,8 @@ void* gVcnHwObj {nullptr};
 void* gVcn2EngineObj {nullptr};
 bool gDecodeChannelLayoutVerified {false};
 bool gEngineResetting {false};
+thread_t gReplayOwner {nullptr};
+uint32_t gVcnRecoveryEpoch {0U};
 bool gGroupResetting {false};
 uint32_t gReplayActiveMask {0U};
 uint32_t gReplayStoppedQueues {0U};
@@ -252,6 +255,15 @@ constexpr size_t kHwChannelGetTypeVtableOff = 0x120U;
 constexpr size_t kHwChannelSentOffset = 0x80U;
 constexpr size_t kHwChannelDoneOffset = 0x84U;
 constexpr size_t kVcnEngineChannelsOffset = 0xC0U;
+constexpr size_t kVcnChannelInstanceOffset = 0x138U;
+constexpr size_t kVcnChannelTtlOffset = 0x140U;
+constexpr size_t kVcnChannelQueueOffset = 0x150U;
+constexpr size_t kVcnEngineTtlOffset = 0x250U;
+constexpr size_t kVcnEngineInstanceOffset = 0x25CU;
+constexpr size_t kTtlDecodeHandleOffset = 0x978U;
+constexpr size_t kVcnHandleQueueOffset = 0x8U;
+constexpr uint32_t kVcnClient = 9U;
+constexpr size_t kVcnQueueIndexOffset = 0x50U;
 
 constexpr size_t kVcnEngineDecUsersOff = 0x2B8U;
 constexpr size_t kVcnEngineEncUsersOff = 0x2BCU;
@@ -593,18 +605,53 @@ bool installVideoCommandGuard(KernelPatcher& patcher, size_t id, mach_vm_address
     return true;
 }
 
+// Never wait inside a native callback. A clear must exclude a reset through
+// the last write, even if recovery starts after the initial stamp check.
+class VcnReservation {
+public:
+    enum class Purpose { Recovery, Clear };
+
+    explicit VcnReservation(Purpose purpose) {
+        acquired = __atomic_compare_exchange_n(&gReplayOwner, &previous, current_thread(), false,
+                                                __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
+        if (acquired && purpose == Purpose::Recovery) {
+            __atomic_fetch_add(&gVcnRecoveryEpoch, 1U, __ATOMIC_RELEASE);
+        }
+    }
+
+    ~VcnReservation() {
+        if (acquired) {
+            __atomic_store_n(&gReplayOwner, static_cast<thread_t>(nullptr), __ATOMIC_RELEASE);
+        }
+    }
+
+    VcnReservation(const VcnReservation&) = delete;
+    VcnReservation& operator=(const VcnReservation&) = delete;
+    bool acquired {false};
+    thread_t previous {nullptr};
+};
+
 bool wrapEngineReset(void* engine, uint32_t ring, uint32_t* mask) {
     if (engine == nullptr || mask == nullptr || gOrgEngineReset == nullptr) {
         return false;
     }
-    if (ring >= 3U || !VcnMediaController::isVcnReady() || gVcnInitHardware == nullptr ||
-        gVcnEnableTimestampIrq == nullptr || engine != __atomic_load_n(&gVcn2EngineObj, __ATOMIC_ACQUIRE)) {
+    if (ring >= 3U || !VcnMediaController::isVcnReady() ||
+        engine != __atomic_load_n(&gVcn2EngineObj, __ATOMIC_ACQUIRE)) {
         return gOrgEngineReset(engine, ring, mask);
     }
-    *mask = 0U;
-    if (__atomic_exchange_n(&gEngineResetting, true, __ATOMIC_ACQUIRE)) {
+    const VcnReservation reservation(VcnReservation::Purpose::Recovery);
+    const bool inGroup = !reservation.acquired && reservation.previous == current_thread() &&
+                         __atomic_load_n(&gGroupResetting, __ATOMIC_ACQUIRE);
+    if ((!reservation.acquired && !inGroup) || __atomic_exchange_n(&gEngineResetting, true, __ATOMIC_ACQUIRE)) {
+        *mask = 0U;
         return false;
     }
+    if (gVcnInitHardware == nullptr || gVcnEnableTimestampIrq == nullptr) {
+        const bool result = gOrgEngineReset(engine, ring, mask);
+        __atomic_store_n(&gEngineResetting, false, __ATOMIC_RELEASE);
+        return result;
+    }
+    *mask = 0U;
 
     const auto engBase      = reinterpret_cast<uintptr_t>(engine);
     const bool hadDec       = *reinterpret_cast<const uint32_t*>(engBase + kVcnEngineDecUsersOff) != 0U;
@@ -711,7 +758,8 @@ uint32_t resetHardwareAndReplayCommon(void* self, ResetAndReplayFn orgFn) {
         return orgFn != nullptr ? orgFn(self) : 0U;
     }
 
-    if (__atomic_exchange_n(&gGroupResetting, true, __ATOMIC_ACQUIRE)) {
+    const VcnReservation reservation(VcnReservation::Purpose::Recovery);
+    if (!reservation.acquired || __atomic_exchange_n(&gGroupResetting, true, __ATOMIC_ACQUIRE)) {
         return orgFn != nullptr ? orgFn(self) : 0U;
     }
     if (hw != nullptr) {
@@ -852,11 +900,12 @@ uint32_t wrapCommitVcn2Enc(void* self, void* infoPtr) {
 //  - before a decode queue reset, when the channel is drained. VCN firmware can
 //    replay the current session's descriptors after reset; its MMHUB support
 //    buffer reads would otherwise outlive the session and hit unmapped pages.
-bool clearDecodeRing(void* q) {
-    if (q == nullptr) {
+bool clearDecodeRing(void* q, bool afterInit) {
+    const auto queueBase = reinterpret_cast<uintptr_t>(q);
+    // Native init can return success without resetting the write index.
+    if (afterInit && *reinterpret_cast<const uint32_t*>(queueBase + kVcnQueueIndexOffset) != 0U) {
         return false;
     }
-    const auto queueBase = reinterpret_cast<uintptr_t>(q);
     const uint32_t allocated = *reinterpret_cast<const uint32_t*>(queueBase + 0x18U);
     const uint64_t ringBase = *reinterpret_cast<const uint64_t*>(queueBase + 0x38U);
     const uint32_t slots = *reinterpret_cast<const uint32_t*>(queueBase + 0x54U);
@@ -869,30 +918,55 @@ bool clearDecodeRing(void* q) {
     return true;
 }
 
-bool readDecodeChannelSentDone(uint32_t& sent, uint32_t& done) {
-    if (!__atomic_load_n(&gDecodeChannelLayoutVerified, __ATOMIC_ACQUIRE)) {
+bool vcnRecoveryActive() {
+    return __atomic_load_n(&gEngineResetting, __ATOMIC_ACQUIRE) ||
+           __atomic_load_n(&gReplayOwner, __ATOMIC_ACQUIRE) != nullptr;
+}
+
+bool tryClearDecodeQueue(void* q, bool afterInit, uint32_t epoch) {
+    if (q == nullptr || !__atomic_load_n(&gDecodeChannelLayoutVerified, __ATOMIC_ACQUIRE)) {
         return false;
     }
-    auto* engine = __atomic_load_n(&gVcn2EngineObj, __ATOMIC_ACQUIRE);
-    if (engine == nullptr) {
+    const VcnReservation reservation(VcnReservation::Purpose::Clear);
+    if (!reservation.acquired || epoch != __atomic_load_n(&gVcnRecoveryEpoch, __ATOMIC_ACQUIRE)) {
         return false;
     }
-    auto* channel = *reinterpret_cast<void* const*>(reinterpret_cast<uintptr_t>(engine) + kVcnEngineChannelsOffset);
-    if (channel == nullptr) {
+    const auto engine = reinterpret_cast<uintptr_t>(__atomic_load_n(&gVcn2EngineObj, __ATOMIC_ACQUIRE));
+    if (engine == 0 || *reinterpret_cast<const uint32_t*>(engine + kVcnEngineInstanceOffset) != 0U) {
         return false;
     }
-    const auto base = reinterpret_cast<uintptr_t>(channel);
-    sent = *reinterpret_cast<const uint32_t*>(base + kHwChannelSentOffset);
-    done = *reinterpret_cast<const uint32_t*>(base + kHwChannelDoneOffset);
-    return true;
+    // TTL stores handles at +0x978 + 0x20 * queue type + 8 * instance.
+    // Only the APU decoder (type 0, VCN0) can authorize a ring clear.
+    const auto channel = *reinterpret_cast<const uintptr_t*>(engine + kVcnEngineChannelsOffset);
+    if (channel == 0 || (channel & 7U) != 0 ||
+        *reinterpret_cast<const uint32_t*>(channel + kVcnChannelQueueOffset) != 0U ||
+        *reinterpret_cast<const uint32_t*>(channel + kVcnChannelInstanceOffset) != 0U) {
+        return false;
+    }
+    const auto ttl = *reinterpret_cast<const uintptr_t*>(channel + kVcnChannelTtlOffset);
+    if (ttl == 0 || (ttl & 7U) != 0 || ttl != *reinterpret_cast<const uintptr_t*>(engine + kVcnEngineTtlOffset)) {
+        return false;
+    }
+    const auto handle = *reinterpret_cast<const uintptr_t*>(ttl + kTtlDecodeHandleOffset);
+    if (handle == 0 || (handle & 7U) != 0 || *reinterpret_cast<const uint32_t*>(handle) != kVcnClient) {
+        return false;
+    }
+    const auto sent = *reinterpret_cast<const uint32_t*>(channel + kHwChannelSentOffset);
+    const auto done = *reinterpret_cast<const uint32_t*>(channel + kHwChannelDoneOffset);
+    const bool matches = *reinterpret_cast<void* const*>(handle + kVcnHandleQueueOffset) == q;
+    const bool resetting = __atomic_load_n(&gEngineResetting, __ATOMIC_ACQUIRE);
+    return shouldClearDecodeRing(matches, resetting, sent, done) && clearDecodeRing(q, afterInit);
 }
 
 uint32_t wrapHwInitRing(void* q) {
     if (gOrgHwInitRing == nullptr) {
         return 3U;
     }
+    // A recovery can start and finish inside the native init call.
+    const auto epoch = __atomic_load_n(&gVcnRecoveryEpoch, __ATOMIC_ACQUIRE);
+    const bool recovery = vcnRecoveryActive();
     const uint32_t result = gOrgHwInitRing(q);
-    if (result == 0U && clearDecodeRing(q)) {
+    if (result == 0U && !recovery && tryClearDecodeQueue(q, true, epoch)) {
         __atomic_fetch_add(&gVcnRingClears, 1U, __ATOMIC_RELAXED);
     }
     return result;
@@ -902,15 +976,9 @@ uint32_t wrapHwResetRing(void* q) {
     if (gOrgHwResetRing == nullptr) {
         return 0U;
     }
-    if (q != nullptr) {
-        uint32_t sent = 0U;
-        uint32_t done = 0U;
-        const bool valid = readDecodeChannelSentDone(sent, done);
-        const bool recovery = __atomic_load_n(&gEngineResetting, __ATOMIC_ACQUIRE) ||
-                              __atomic_load_n(&gGroupResetting, __ATOMIC_ACQUIRE);
-        if (shouldClearDecodeRingBeforeReset(valid, recovery, sent, done) && clearDecodeRing(q)) {
-            __atomic_fetch_add(&gVcnResetRingClears, 1U, __ATOMIC_RELAXED);
-        }
+    const auto epoch = __atomic_load_n(&gVcnRecoveryEpoch, __ATOMIC_ACQUIRE);
+    if (tryClearDecodeQueue(q, false, epoch)) {
+        __atomic_fetch_add(&gVcnResetRingClears, 1U, __ATOMIC_RELAXED);
     }
     return gOrgHwResetRing(q);
 }
@@ -930,6 +998,7 @@ bool matchesVcnCode(KernelPatcher& patcher, size_t id, mach_vm_address_t slide, 
 }
 
 bool verifyDecodeRingLayout(KernelPatcher& patcher, size_t id, mach_vm_address_t slide, size_t size) {
+    // Pin both the queue geometry and the handle indirection used by TTL.
     // The allocator stores slots * stride at +0x18 and the CPU pointer at +0x38.
     return matchesVcnCode(patcher, id, slide, size, "_queue_decode_2_0_init_ring", 0x10,
                           "\x8b\x77\x54\x0f\xaf\x77\x58\x48\x89\x77\x18") &&
@@ -944,11 +1013,27 @@ bool verifyDecodeRingLayout(KernelPatcher& patcher, size_t id, mach_vm_address_t
            matchesVcnCode(patcher, id, slide, size, "_queue_decode_2_0_hw_reset_ring", 0,
                           "\x55\x48\x89\xe5\x41\x56\x53\x48\x89\xfb\x48\x8b\x7f\x08") &&
            matchesVcnCode(patcher, id, slide, size, "_queue_decode_2_0_hw_reset_ring", 0x19,
-                          "\xbe\x01\x00\x00\x00\xba\x69\x02\x00\x00");
+                          "\xbe\x01\x00\x00\x00\xba\x69\x02\x00\x00") &&
+           matchesVcnCode(patcher, id, slide, size, "_queue_decode_2_0_hw_init_ring", 0x34,
+                          "\x31\xdb\x41\x89\x5e\x50") &&
+           matchesVcnCode(patcher, id, slide, size,
+                          "__ZN14AmdTtlServices12notifyEngineE19AMD_SWIP_QUEUE_TYPEj20AMD_TTL_ENGINE_EVENT", 0x22,
+                          "\x41\x89\xd6\x41\x89\xf7\x89\xf2\x44\x89\xf6\x48\xc1\xe2\x05\x48\x01\xda\x48\x8b\xb4\xf2\x78\x09\x00\x00") &&
+           matchesVcnCode(patcher, id, slide, size,
+                          "__ZN14AmdTtlServices11submitFrameE19AMD_SWIP_QUEUE_TYPEjPv", 0x2d,
+                          "\x89\xf6\x89\xd2\x48\xc1\xe6\x05\x4c\x01\xf6\x48\x8b\xb4\xd6\x78\x09\x00\x00") &&
+           matchesVcnCode(patcher, id, slide, size, "_ipi_vcn_create_queue", 0xf0,
+                          "\x48\x89\x74\x1a\x08\xc7\x01\x09\x00\x00\x00\x41\x8b\x56\x04\x89\x51\x04\x49\x89\x0f") &&
+           matchesVcnCode(patcher, id, slide, size, "_ipiVcnStartQueue", 0x1c,
+                          "\x48\x8b\x76\x08\xff\x54\x08\x48") &&
+           matchesVcnCode(patcher, id, slide, size, "_ipiVcnStopQueue", 0x1c,
+                          "\x48\x8b\x76\x08\xff\x54\x08\x50") &&
+           matchesVcnCode(patcher, id, slide, size, "_ipi_vcn_submit_frame", 0x1c,
+                          "\x48\x8b\x76\x08\xff\x54\x08\x38");
 }
 
 bool verifyDecodeChannelLayout(KernelPatcher& patcher, size_t id, mach_vm_address_t slide, size_t size) {
-    // Verify the first channel pointer and its submitted and completed stamps.
+    // Verify the engine and channel use the same TTL service and instance fields.
     return matchesVcnCode(patcher, id, slide, size,
                           "__ZN30AMDRadeonX6000_AMDVCN2HWEngine18allocateHWChannelsEv", 0x2b,
                           "\x4c\x89\xbb\xc0\x00\x00\x00") &&
@@ -957,7 +1042,22 @@ bool verifyDecodeChannelLayout(KernelPatcher& patcher, size_t id, mach_vm_addres
                           0x130, "\x41\x8b\x46\x18\x89\x83\x80\x00\x00\x00") &&
            matchesVcnCode(patcher, id, slide, size,
                           "__ZN27AMDRadeonX6000_AMDHWChannel27getCommandLastReadTimestampEv", 0x4,
-                          "\x8b\x87\x84\x00\x00\x00");
+                          "\x8b\x87\x84\x00\x00\x00") &&
+           matchesVcnCode(patcher, id, slide, size,
+                          "__ZN32AMDRadeonX6000_AMDVCN2DecChannel4initEiP30AMDRadeonX6000_IAMDHWInterfaceP27AMDRadeonX6000_IAMDHWEngineP25AMDRadeonX6000_IAMDHWRingPKc", 0x5c,
+                          "\x89\x8b\x38\x01\x00\x00\xc7\x83\x50\x01\x00\x00\x00\x00\x00\x00") &&
+           matchesVcnCode(patcher, id, slide, size,
+                          "__ZN32AMDRadeonX6000_AMDVCN2DecChannel4initEiP30AMDRadeonX6000_IAMDHWInterfaceP27AMDRadeonX6000_IAMDHWEngineP25AMDRadeonX6000_IAMDHWRingPKc", 0x7c,
+                          "\xff\x90\xc0\x02\x00\x00\x48\x89\x83\x40\x01\x00\x00") &&
+           matchesVcnCode(patcher, id, slide, size,
+                          "__ZN30AMDRadeonX6000_AMDVCN2HWEngine12initHardwareE21eAMDAccelVideoChannel", 0xc,
+                          "\x48\x8b\x87\x50\x02\x00\x00\x8b\x97\x5c\x02\x00\x00") &&
+           matchesVcnCode(patcher, id, slide, size,
+                          "__ZN30AMDRadeonX6000_AMDVCN2HWEngine15releaseHardwareE21eAMDAccelVideoChannel", 0xc,
+                          "\x48\x8b\x87\x50\x02\x00\x00\x8b\x97\x5c\x02\x00\x00") &&
+           matchesVcnCode(patcher, id, slide, size,
+                          "__ZN32AMDRadeonX6000_AMDVCN2DecChannel27commitIndirectCommandBufferEP30AMD_SUBMIT_COMMAND_BUFFER_INFO", 0x174,
+                          "\x49\x8b\xbe\x40\x01\x00\x00\x41\x8b\xb6\x50\x01\x00\x00\x41\x8b\x96\x38\x01\x00\x00");
 }
 
 } // namespace
@@ -990,8 +1090,8 @@ OSObject* VcnMediaController::allocVcn2Engine() {
 
 void VcnMediaController::processHWLibs(KernelPatcher& patcher, size_t id, mach_vm_address_t slide, size_t size,
                                        const HardwareProfile& profile, bool hasExternalAmdGpu) {
-    if (!shouldClearDecodeRing(profile, Config::current(), hasExternalAmdGpu,
-                               getKernelVersion() == KernelVersion::Tahoe)) {
+    if (!shouldClearDecodeRingOnInit(profile, Config::current(), hasExternalAmdGpu,
+                                     getKernelVersion() == KernelVersion::Tahoe)) {
         return;
     }
     if (!verifyDecodeRingLayout(patcher, id, slide, size)) {
@@ -1123,12 +1223,12 @@ void VcnMediaController::processX6000(KernelPatcher& patcher, size_t id, mach_vm
     }
     gVcn2EngineMC = reinterpret_cast<const OSMetaClass*>(mcSym);
 
-    if (shouldClearDecodeRing(profile, Config::current(), hasExternalAmdGpu,
-                              getKernelVersion() == KernelVersion::Tahoe)) {
+    if (shouldClearDecodeRingOnInit(profile, Config::current(), hasExternalAmdGpu,
+                                    getKernelVersion() == KernelVersion::Tahoe)) {
         const bool verified = verifyDecodeChannelLayout(patcher, id, slide, size);
         __atomic_store_n(&gDecodeChannelLayoutVerified, verified, __ATOMIC_RELEASE);
         if (!verified) {
-            SYSLOG("TurboAPU", "VCN: unrecognized decoder channel layout; skipping pre-reset ring clear");
+            SYSLOG("TurboAPU", "VCN: unrecognized decoder channel layout; skipping ring clears");
         }
     }
 

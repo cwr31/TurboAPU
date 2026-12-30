@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# Copyright (c) 2026 cwr31.
 # SPDX-License-Identifier: BSD-3-Clause
 """Run the checkout's VCN2 decode ring hooks with user-space callbacks."""
 import os
@@ -27,9 +28,8 @@ def main():
             declaration("HwInitRingFn gOrgHwResetRing"),
             section("void* gVcn2EngineObj", "uint32_t gMmhubMmioApplied"),
             section("uint32_t gVcnRingClears", "// IORegistry"),
-            declaration("constexpr size_t kHwChannelSentOffset"),
-            declaration("constexpr size_t kHwChannelDoneOffset"),
-            declaration("constexpr size_t kVcnEngineChannelsOffset"),
+            section("constexpr size_t kHwChannelSentOffset", "constexpr size_t kVcnEngineDecUsersOff"),
+            section("class VcnReservation {", "bool wrapEngineReset("),
             section("bool clearDecodeRing(", "// Check the loaded image"),
         ]))
         binary = root / "ring"

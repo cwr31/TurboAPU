@@ -68,6 +68,16 @@ programs the decode ring registers. The X6000 engine's
 `AMDHWChannel::submitCommandBuffer` writes the submitted stamp at `+0x80`,
 and `getCommandLastReadTimestamp` reads the completed stamp at `+0x84`.
 
+In the same sample, the normal hardware init zeroes the write index
+at `+0x50`. The native routine can also return success without changing
+the index. X6000's `AMDVCN2HWEngine::initHardware` and `releaseHardware`
+read the TTL service at `+0x250` and instance at `+0x25c`. The decode
+channel's `init` and `commitIndirectCommandBuffer` use instance `+0x138`,
+TTL `+0x140` and queue type `+0x150`. For type and instance zero,
+`AmdTtlServices::notifyEngine` and `submitFrame` read the handle at
+`TTL+0x978`. HWLibs' `_ipi_vcn_create_queue` assigns client 9. The start,
+stop and submit paths pass the pointer at `handle+8` to the native queue.
+
 The bridge checks the corresponding instruction sequences in the loaded
 images. `Tests/verify_kc_symbols.py` compares those checks with the local
 kernel collection, including the entry bytes for both replacement routes.

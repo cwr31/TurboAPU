@@ -75,19 +75,16 @@ inline constexpr StableClockFn selectStableClockHandler(bool bridgeActive, bool 
 // the reused X5000HWLibs decode ring. Do not key this on the Renoir family
 // enum alone: the 25G450 test unit (0x1636, revision 0xD1) is classified as
 // Lucienne.
-inline bool shouldClearDecodeRing(const HardwareProfile& profile, const Config& cfg,
-                                  bool hasExternalAmdGpu, bool isTahoe) {
+inline bool shouldClearDecodeRingOnInit(const HardwareProfile& profile, const Config& cfg,
+                                        bool hasExternalAmdGpu, bool isTahoe) {
     return isTahoe && profile.architecture == ApuArchitecture::VegaGfx9 &&
            profile.vcn == VcnVersion::Vcn22 &&
            selectCodecMask(profile, cfg, hasExternalAmdGpu) != CodecNone;
 }
 
-// The decode channel's sent (+0x80) and done (+0x84) stamps are sampled before
-// a queue reset. Both stamps wrap at 32 bits, so zero alone does not imply
-// an empty queue. Engine and group recovery own the queue state.
-inline constexpr bool shouldClearDecodeRingBeforeReset(bool channelValid, bool recoveryActive, uint32_t sent,
-                                                       uint32_t done) {
-    return channelValid && !recoveryActive && done == sent;
+// Both 32-bit stamps can wrap. Only compare the stamps of the actual queue.
+inline constexpr bool shouldClearDecodeRing(bool queueMatches, bool recoveryActive, uint32_t sent, uint32_t done) {
+    return queueMatches && !recoveryActive && done == sent;
 }
 
 // A decode command ring is written by the CPU and read by VCN firmware. The

@@ -57,11 +57,19 @@ Two observations explain why both clears are needed.
   the native reset when the submitted and completed stamps match. Skip this
   clear during engine or group recovery.
 
-Both hooks require VCN 2.2, enabled hardware video and matching HWLibs
-instructions. The pre-reset path also requires matching X6000 channel
-instructions. The driver checks the kernel pointer, alignment, slot count,
-stride and allocation length before writing. The test unit reports PCI
-`0x1636` revision `0xD1`, which TurboAPU currently classifies as Lucienne.
+Both clears require Tahoe, VCN 2.2, enabled hardware video and matching
+HWLibs and X6000 layouts. The APU engine and first decode channel must share
+the TTL service and instance zero. Its VCN decode handle must point to the
+callback queue. Only matching submitted and completed stamps permit a clear,
+including across 32-bit wraparound. The driver also checks the kernel pointer,
+alignment, slot count, stride and allocation length before writing.
+
+Clearing and recovery use the same nonblocking reservation. The clear holds
+it through the last write. Init also requires a zero write index and skips a
+clear if recovery was active on entry or started during the native call.
+These checks protect replayed descriptors even when the native init returns
+success. The test unit reports PCI `0x1636` revision `0xD1`, classified as
+Lucienne by TurboAPU.
 
 The [isolated test procedure](TESTING_AND_DEBUGGING.md#vcn2-decode-ring-regression)
 checks both live clear counters. These checks cover the two observed read

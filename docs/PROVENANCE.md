@@ -84,6 +84,17 @@ kernel collection, including the entry bytes for both replacement routes.
 The [decode ring investigation](VCN2_MEDIA_BRIDGE.md#decode-ring-reuse-on-tahoe)
 describes the matching MMHUB read faults and the synthetic VideoToolbox workload.
 
+Cross-version stripped fallback (macOS 13–14): `X5000HWLibs` strips `_queue_decode_2_0_*`,
+`AmdTtlServices`, and `_ipi_vcn_*` symbols on `13.6.7`, `14.3`, and `14.8.9`. All four
+samples (`13.6.7`, `14.3`, `14.8.9`, `15.8.1`) contain a unique paired
+`(hw_init_ring, hw_reset_ring)` separated by `+0x196` (`0x8418a/0x84320` on `13.6.7`/`14.3`,
+`0x91427/0x915bd` on `14.8.9`, `0x904cb/0x90661` on `15.8.1`, while VCN 3.0 has no paired
+reset routine within `+0x200`). `findStrippedVcn2RingPair()` requires uniqueness plus the
+6 TTL/IPI indirection signatures (all 6 match uniquely on `14.8.9`; `13.6.7`/`14.3` skip
+gracefully until their remaining two indirection encodings are added). `allocateHWChannels`
+stores the first channel at `+0xC0` and ring table at `+0x130` across all versions using
+REX-encoded `mov` (`r15/r14` on `13.6.7`, `rbx/r14` on `14.x`, `rbx/r15` on `15+/26+`).
+
 ### VCN2 recovery and fence replay on 25G450
 
 In X6000, `AMDVCN2HWEngine::allocateHWChannels` and `AMDHWChannel::init`

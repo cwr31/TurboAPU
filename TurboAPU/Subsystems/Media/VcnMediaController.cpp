@@ -977,11 +977,150 @@ bool verifyDecodeRingLayout(KernelPatcher& patcher, size_t id, mach_vm_address_t
                           "\x48\x8b\x76\x08\xff\x54\x08\x38");
 }
 
+template <size_t N>
+bool matchesVcnCodeNear(KernelPatcher& patcher, size_t id, mach_vm_address_t slide, size_t size,
+                        const char* symbol, size_t scanLen, const char (&bytes)[N]) {
+    const auto address = PatchUtils::solveSymbolSafe(patcher, id, symbol);
+    if (address == 0 || address < slide || address - slide >= size) {
+        return false;
+    }
+    const size_t available = size - (address - slide);
+    const size_t limit = scanLen < available ? scanLen : available;
+    const size_t patLen = N - 1;
+    if (patLen > limit) {
+        return false;
+    }
+    const auto* base = reinterpret_cast<const uint8_t*>(address);
+    for (size_t i = 0; i + patLen <= limit; ++i) {
+        if (memcmp(base + i, bytes, patLen) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+template <size_t N>
+size_t countUniqueBytes(const uint8_t* base, size_t size, const char (&bytes)[N], size_t& firstOff) {
+    const size_t patLen = N - 1;
+    size_t count = 0U;
+    firstOff = SIZE_MAX;
+    if (base == nullptr || patLen == 0U || patLen > size) {
+        return 0U;
+    }
+    for (size_t i = 0; i + patLen <= size; ++i) {
+        if (memcmp(base + i, bytes, patLen) == 0) {
+            if (firstOff == SIZE_MAX) {
+                firstOff = i;
+            }
+            ++count;
+            if (count > 1U) {
+                return count;
+            }
+        }
+    }
+    return count;
+}
+
+// Locate stripped _queue_decode_2_0_hw_init_ring and _queue_decode_2_0_hw_reset_ring
+// by their unique paired prologue and immediate-tag signature in X5000HWLibs.
+// Verified 1/1 across macOS 13.6.7, 14.3, 14.8.9, and 15.8.1 (VCN 3.0 lacks the
+// paired reset routine within +0x200).
+bool findStrippedVcn2RingPair(mach_vm_address_t slide, size_t size, mach_vm_address_t& outInit,
+                              mach_vm_address_t& outReset) {
+    outInit = 0;
+    outReset = 0;
+    if (slide == 0 || size < 0x300U) {
+        return false;
+    }
+    static constexpr char kInitPrologue[] =
+        "\x55\x48\x89\xe5\x41\x57\x41\x56\x41\x54\x53\x48\x8b\x47\x08";
+    static constexpr char kResetPrologue[] =
+        "\x55\x48\x89\xe5\x41\x56\x53\x48\x89\xfb\x48\x8b\x7f\x08";
+    static constexpr char kResetTag[] = "\xbe\x01\x00\x00\x00\xba\x69\x02\x00\x00";
+    static constexpr char kInitSize[] = "\x8b\x77\x54\x0f\xaf\x77\x58\x48\x89\x77\x18";
+    static constexpr char kInitPtr[] = "\x48\x89\x43\x38";
+    constexpr size_t kPairDelta = 0x196U;
+    constexpr size_t kResetTagOff = 0x19U;
+    constexpr size_t kInitProlLen = sizeof(kInitPrologue) - 1;
+    constexpr size_t kResetProlLen = sizeof(kResetPrologue) - 1;
+    constexpr size_t kResetTagLen = sizeof(kResetTag) - 1;
+
+    const auto* base = reinterpret_cast<const uint8_t*>(slide);
+    size_t pairCount = 0U;
+    for (size_t i = 0; i + kPairDelta + kResetTagOff + kResetTagLen <= size; ++i) {
+        if (memcmp(base + i, kInitPrologue, kInitProlLen) != 0) {
+            continue;
+        }
+        const size_t rst = i + kPairDelta;
+        if (memcmp(base + rst, kResetPrologue, kResetProlLen) != 0 ||
+            memcmp(base + rst + kResetTagOff, kResetTag, kResetTagLen) != 0) {
+            continue;
+        }
+        if (i < 0x100U) {
+            continue;
+        }
+        size_t sizeOff = SIZE_MAX;
+        size_t ptrOff = SIZE_MAX;
+        if (countUniqueBytes(base + i - 0x100U, 0x100U, kInitSize, sizeOff) != 1U ||
+            countUniqueBytes(base + i - 0x100U, 0x100U, kInitPtr, ptrOff) != 1U || ptrOff <= sizeOff) {
+            continue;
+        }
+        outInit = slide + i;
+        outReset = slide + rst;
+        ++pairCount;
+    }
+    if (pairCount != 1U) {
+        outInit = 0;
+        outReset = 0;
+        return false;
+    }
+    // Verify TTL/IPI indirections uniquely in the stripped image.
+    size_t dummy = 0;
+    return countUniqueBytes(base, size,
+                            "\x41\x89\xd6\x41\x89\xf7\x89\xf2\x44\x89\xf6\x48\xc1\xe2\x05\x48\x01\xda\x48\x8b\xb4\xf2\x78\x09\x00\x00",
+                            dummy) == 1U &&
+           countUniqueBytes(base, size,
+                            "\x89\xf6\x89\xd2\x48\xc1\xe6\x05\x4c\x01\xf6\x48\x8b\xb4\xd6\x78\x09\x00\x00",
+                            dummy) == 1U &&
+           countUniqueBytes(base, size,
+                            "\x48\x89\x74\x1a\x08\xc7\x01\x09\x00\x00\x00\x41\x8b\x56\x04\x89\x51\x04\x49\x89\x0f",
+                            dummy) == 1U &&
+           countUniqueBytes(base, size, "\x48\x8b\x76\x08\xff\x54\x08\x48", dummy) == 1U &&
+           countUniqueBytes(base, size, "\x48\x8b\x76\x08\xff\x54\x08\x50", dummy) == 1U &&
+           countUniqueBytes(base, size, "\x48\x8b\x76\x08\xff\x54\x08\x38", dummy) == 1U;
+}
+
+bool verifyAllocateChannelsLayout(KernelPatcher& patcher, size_t id, mach_vm_address_t slide, size_t size) {
+    // Matches REX+`mov [reg + 0xC0], reg` (13.6.7: r15/r14, 14.x: rbx/r14, 15+/26+: rbx/r15)
+    // and REX+`mov [reg + 0x130], rax` within allocateHWChannels().
+    const auto address = PatchUtils::solveSymbolSafe(
+        patcher, id, "__ZN30AMDRadeonX6000_AMDVCN2HWEngine18allocateHWChannelsEv");
+    if (address == 0 || address < slide || address - slide >= size) {
+        return false;
+    }
+    const size_t available = size - (address - slide);
+    const size_t limit = available < 0x80U ? available : 0x80U;
+    const auto* base = reinterpret_cast<const uint8_t*>(address);
+    bool hasC0 = false;
+    bool has130 = false;
+    for (size_t i = 0; i + 7U <= limit; ++i) {
+        if ((base[i] == 0x4CU || base[i] == 0x4DU) && base[i + 1U] == 0x89U &&
+            base[i + 3U] == 0xC0U && base[i + 4U] == 0x00U &&
+            base[i + 5U] == 0x00U && base[i + 6U] == 0x00U) {
+            hasC0 = true;
+        }
+        if ((base[i] == 0x48U || base[i] == 0x49U) && base[i + 1U] == 0x89U &&
+            base[i + 3U] == 0x30U && base[i + 4U] == 0x01U &&
+            base[i + 5U] == 0x00U && base[i + 6U] == 0x00U) {
+            has130 = true;
+        }
+    }
+    return hasC0 && has130;
+}
+
 bool verifyDecodeChannelLayout(KernelPatcher& patcher, size_t id, mach_vm_address_t slide, size_t size) {
     // Verify the engine and channel use the same TTL service and instance fields.
-    return matchesVcnCode(patcher, id, slide, size,
-                          "__ZN30AMDRadeonX6000_AMDVCN2HWEngine18allocateHWChannelsEv", 0x2b,
-                          "\x4c\x89\xbb\xc0\x00\x00\x00") &&
+    return verifyAllocateChannelsLayout(patcher, id, slide, size) &&
            matchesVcnCode(patcher, id, slide, size,
                           "__ZN27AMDRadeonX6000_AMDHWChannel19submitCommandBufferEP30AMD_SUBMIT_COMMAND_BUFFER_INFO",
                           0x130, "\x41\x8b\x46\x18\x89\x83\x80\x00\x00\x00") &&
@@ -1000,9 +1139,10 @@ bool verifyDecodeChannelLayout(KernelPatcher& patcher, size_t id, mach_vm_addres
            matchesVcnCode(patcher, id, slide, size,
                           "__ZN30AMDRadeonX6000_AMDVCN2HWEngine15releaseHardwareE21eAMDAccelVideoChannel", 0xc,
                           "\x48\x8b\x87\x50\x02\x00\x00\x8b\x97\x5c\x02\x00\x00") &&
-           matchesVcnCode(patcher, id, slide, size,
-                          "__ZN32AMDRadeonX6000_AMDVCN2DecChannel27commitIndirectCommandBufferEP30AMD_SUBMIT_COMMAND_BUFFER_INFO", 0x174,
-                          "\x49\x8b\xbe\x40\x01\x00\x00\x41\x8b\xb6\x50\x01\x00\x00\x41\x8b\x96\x38\x01\x00\x00");
+           matchesVcnCodeNear(patcher, id, slide, size,
+                              "__ZN32AMDRadeonX6000_AMDVCN2DecChannel27commitIndirectCommandBufferEP30AMD_SUBMIT_COMMAND_BUFFER_INFO",
+                              0x200U,
+                              "\x49\x8b\xbe\x40\x01\x00\x00\x41\x8b\xb6\x50\x01\x00\x00\x41\x8b\x96\x38\x01\x00\x00");
 }
 
 } // namespace
@@ -1040,12 +1180,13 @@ void VcnMediaController::processHWLibs(KernelPatcher& patcher, size_t id, mach_v
     // the current session's descriptors after a decode queue reset. Install the
     // init and pre-reset ring clears for all supported VCN 2.2 APUs.
     const auto kver = getKernelVersion();
-    const bool supportedKernel = kver == KernelVersion::Sequoia || kver == KernelVersion::Tahoe;
+    const bool supportedKernel = kver >= KernelVersion::Ventura && kver <= KernelVersion::Tahoe;
     const bool clearRing = shouldClearDecodeRingOnInit(profile, Config::current(), hasExternalAmdGpu,
-                                                      supportedKernel);
-    if (clearRing && !verifyDecodeRingLayout(patcher, id, slide, size)) {
-        SYSLOG("TurboAPU", "VCN: unrecognized decoder ring layout; skipping ring clears");
-    } else if (clearRing) {
+                                                       supportedKernel);
+    if (!clearRing) {
+        return;
+    }
+    if (verifyDecodeRingLayout(patcher, id, slide, size)) {
         KernelPatcher::RouteRequest initRingRoute {
             "_queue_decode_2_0_hw_init_ring", wrapHwInitRing, gOrgHwInitRing};
         if (!patcher.routeMultiple(id, &initRingRoute, 1, slide, size) || gOrgHwInitRing == nullptr) {
@@ -1058,7 +1199,29 @@ void VcnMediaController::processHWLibs(KernelPatcher& patcher, size_t id, mach_v
             patcher.clearError();
             SYSLOG("TurboAPU", "VCN: decoder ring reset hook unavailable; current-session slots are not cleared");
         }
+        return;
     }
+    mach_vm_address_t initAddr = 0;
+    mach_vm_address_t resetAddr = 0;
+    if (findStrippedVcn2RingPair(slide, size, initAddr, resetAddr)) {
+        gOrgHwInitRing = reinterpret_cast<HwInitRingFn>(
+            patcher.routeFunction(initAddr, reinterpret_cast<mach_vm_address_t>(wrapHwInitRing), true));
+        if (gOrgHwInitRing == nullptr) {
+            patcher.clearError();
+            SYSLOG("TurboAPU", "VCN: stripped decoder ring init hook failed");
+        }
+        gOrgHwResetRing = reinterpret_cast<HwInitRingFn>(
+            patcher.routeFunction(resetAddr, reinterpret_cast<mach_vm_address_t>(wrapHwResetRing), true));
+        if (gOrgHwResetRing == nullptr) {
+            patcher.clearError();
+            SYSLOG("TurboAPU", "VCN: stripped decoder ring reset hook failed");
+        }
+        DBGLOG("TurboAPU", "VCN: stripped decoder ring hooks installed (init=0x%llx reset=0x%llx)",
+               static_cast<unsigned long long>(initAddr - slide),
+               static_cast<unsigned long long>(resetAddr - slide));
+        return;
+    }
+    SYSLOG("TurboAPU", "VCN: unrecognized decoder ring layout; skipping ring clears");
 }
 
 void VcnMediaController::processX5000(KernelPatcher& patcher, size_t id, mach_vm_address_t slide, size_t size,
@@ -1172,7 +1335,7 @@ void VcnMediaController::processX6000(KernelPatcher& patcher, size_t id, mach_vm
     }
     gVcn2EngineMC = reinterpret_cast<const OSMetaClass*>(mcSym);
     const auto kver = getKernelVersion();
-    const bool supportedKernel = kver == KernelVersion::Sequoia || kver == KernelVersion::Tahoe;
+    const bool supportedKernel = kver >= KernelVersion::Ventura && kver <= KernelVersion::Tahoe;
     if (shouldClearDecodeRingOnInit(profile, Config::current(), hasExternalAmdGpu, supportedKernel)) {
         const bool verified = verifyDecodeChannelLayout(patcher, id, slide, size);
         __atomic_store_n(&gDecodeChannelLayoutVerified, verified, __ATOMIC_RELEASE);
